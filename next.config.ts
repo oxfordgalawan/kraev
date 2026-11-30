@@ -4,6 +4,15 @@ const withPWA = require('next-pwa')({
   register: true,
   skipWaiting: true,
   disable: process.env.NODE_ENV === 'development',
+  // Piper/ONNX assets are large (~200MB); precaching them breaks Vercel builds and SW installs.
+  publicExcludes: [
+    '!noprecache/**/*',
+    '!piper/**/*',
+    '!onnx/**/*',
+    '!worker/**/*',
+    '!piper-tts-web.js',
+  ],
+  maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
   runtimeCaching: [
     {
       urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,

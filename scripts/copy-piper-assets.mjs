@@ -34,7 +34,10 @@ const engineDest = join(publicDir, "piper-tts-web.js");
 if (existsSync(engineSrc)) {
   cpSync(engineSrc, engineDest);
   console.log("Copied piper-tts-web.js → public/");
+} else if (existsSync(engineDest)) {
+  console.warn("piper-tts-web.js already in public/ — skip engine copy");
 } else {
-  console.error("Missing piper-tts-web.js");
-  process.exit(1);
+  console.warn(
+    "piper-tts-web.js missing in node_modules and public/ (pickup Call will use browser TTS)",
+  );
 }
