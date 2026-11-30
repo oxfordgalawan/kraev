@@ -1,6 +1,8 @@
 import { CategoryClient } from "@/components/category-client";
 import { getCategories } from "@/services/category-service";
 
+export const dynamic = "force-dynamic";
+
 export default async function CategoriesPage() {
   const categories = await getCategories();
 
