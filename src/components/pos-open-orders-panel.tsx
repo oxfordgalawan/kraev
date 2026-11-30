@@ -27,6 +27,8 @@ import { useToast } from "@/hooks/use-toast";
 import { UtensilsCrossed, ShoppingBag, Printer } from "lucide-react";
 import { tableChipDisplayText } from "@/lib/table-display";
 import { openOrderServiceLabel } from "@/lib/order-service-label";
+import { customerOrderTag } from "@/lib/customer-order-label";
+import { displayOrderNumber } from "@/lib/order-number";
 import { AssignTableDialog } from "@/components/assign-table-dialog";
 import { OpenOrderItemsDialog } from "@/components/open-order-items-dialog";
 import {
@@ -136,7 +138,19 @@ export function PosOpenOrdersPanel({
                     >
                       <TableCell className="align-top">
                         <div className="text-left">
-                          <span className="font-semibold tabular-nums text-primary">₱{o.total.toFixed(2)}</span>
+                          <span
+                            className="text-xl font-bold tabular-nums text-primary"
+                            title={
+                              o.orderNumber != null
+                                ? `Ref ${displayOrderNumber(o.orderNumber, o.id)}`
+                                : undefined
+                            }
+                          >
+                            {customerOrderTag(o.pickupNumber, o.orderNumber, o.id)}
+                          </span>
+                          <span className="mt-0.5 block font-semibold tabular-nums text-foreground">
+                            ₱{o.total.toFixed(2)}
+                          </span>
                           {o.note ? (
                             <span className="mt-1 block max-w-[200px] truncate text-xs text-muted-foreground">
                               {o.note}

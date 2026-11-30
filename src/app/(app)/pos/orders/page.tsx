@@ -57,9 +57,23 @@ export default function PosOrdersPage() {
           isWithinInterval(k.queuedAt, { start: bounds.from, end: bounds.to }),
         );
         const linkedOpenIds = new Set(openInRange.map((o) => o.id));
-        const kitchenOnly = kitchenInRange.filter(
-          (k) => !k.saleId && (!k.openOrderId || !linkedOpenIds.has(k.openOrderId)),
+        const openOrderNumbersWithPickup = new Set(
+          openInRange
+            .filter((o) => o.pickupNumber != null && o.pickupNumber >= 1 && o.orderNumber != null)
+            .map((o) => o.orderNumber as number),
         );
+        const kitchenOnly = kitchenInRange.filter((k) => {
+          if (k.saleId) return false;
+          if (k.openOrderId && linkedOpenIds.has(k.openOrderId)) return false;
+          if (
+            k.orderNumber != null &&
+            openOrderNumbersWithPickup.has(k.orderNumber) &&
+            !k.openOrderId
+          ) {
+            return false;
+          }
+          return true;
+        });
         setSales(fetchedSales);
         setPayments(fetchedPayments);
         setUnpaidOpenOrders(openInRange);

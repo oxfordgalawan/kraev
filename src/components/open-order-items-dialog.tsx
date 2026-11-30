@@ -16,6 +16,7 @@ import type { OpenOrder } from "@/lib/types";
 import { format } from "date-fns";
 import { openOrderServiceLabel } from "@/lib/order-service-label";
 import { displayOrderNumber } from "@/lib/order-number";
+import { customerOrderTag } from "@/lib/customer-order-label";
 import { tableChipDisplayText } from "@/lib/table-display";
 
 type OpenOrderItemsDialogProps = {
@@ -34,8 +35,11 @@ export function OpenOrderItemsDialog({ order, isOpen, onClose, onLoadToPos }: Op
         <DialogHeader>
           <DialogTitle>Unpaid order</DialogTitle>
           <DialogDescription className="space-y-1 text-left">
+            <span className="block text-2xl font-bold tabular-nums text-primary">
+              {customerOrderTag(order.pickupNumber, order.orderNumber, order.id)}
+            </span>
             <span className="block font-mono text-xs text-muted-foreground">
-              Order #{displayOrderNumber(order.orderNumber, order.id)}
+              Ref {displayOrderNumber(order.orderNumber, order.id)}
             </span>
             <span className="block text-foreground">
               {openOrderServiceLabel(order) === "dine-in" ? "Dine-in" : "Takeout"}

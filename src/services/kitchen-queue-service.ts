@@ -114,7 +114,10 @@ async function findOrphanPendingByOrderNumber(
 
 export async function upsertKitchenQueueFromOpenOrder(order: OpenOrder): Promise<void> {
   const supabase = getSupabase();
-  const existing = await findPendingByOpenOrder(order.storeId, order.id);
+  let existing = await findPendingByOpenOrder(order.storeId, order.id);
+  if (!existing) {
+    existing = await findOrphanPendingByOrderNumber(order.storeId, order.orderNumber ?? undefined);
+  }
   const items = kitchenQueueLinesFromOpenOrder(order, existing?.items);
   const row = {
     store_id: order.storeId,

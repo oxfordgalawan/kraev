@@ -36,6 +36,7 @@ import {
 import { useBluetoothPrinterSession } from '@/context/bluetooth-printer-session-context';
 import { formatPickupNumber } from '@/lib/pickup-number';
 import { displayOrderNumber } from '@/lib/order-number';
+import { customerOrderTag } from '@/lib/customer-order-label';
 import { usePickupCall } from '@/hooks/use-pickup-call';
 import { VoiceEnableBar } from '@/components/voice-enable-bar';
 import { CallPickupButton } from '@/components/call-pickup-button';
@@ -331,7 +332,7 @@ export function OrderHistoryClient({
         {format(o.createdAt, "MMM d, h:mm a")}
       </TableCell>
       <TableCell className="text-lg font-bold tabular-nums text-amber-900">
-        #{displayOrderNumber(o.orderNumber, o.id).slice(-4)}
+        {customerOrderTag(o.pickupNumber, o.orderNumber, o.id)}
       </TableCell>
       <TableCell>
         <span className="font-semibold tabular-nums text-amber-900">₱{o.total.toFixed(2)}</span>
@@ -354,17 +355,23 @@ export function OrderHistoryClient({
         {format(k.readyAt ?? k.queuedAt, "MMM d, h:mm a")}
       </TableCell>
       <TableCell className="text-lg font-bold tabular-nums text-amber-900">
-        #{displayOrderNumber(k.orderNumber ?? undefined, k.saleId ?? k.openOrderId ?? k.id).slice(-4)}
+        {customerOrderTag(
+          k.pickupNumber,
+          k.orderNumber,
+          k.saleId ?? k.openOrderId ?? k.id,
+        )}
       </TableCell>
       <TableCell>
-        <span className="text-sm font-medium text-amber-950">No sale recorded</span>
+        <span className="text-sm font-medium text-amber-950">
+          {k.openOrderId ? "Unpaid hold" : "No sale recorded"}
+        </span>
         <span className="mt-0.5 block max-w-[220px] truncate text-xs text-muted-foreground">
           {k.items.map((i) => `${i.name} (×${i.quantity})`).join(", ")}
         </span>
       </TableCell>
       <TableCell>
         <Badge variant="outline" className="border-amber-500 bg-amber-100 text-amber-950">
-          Kitchen only
+          {k.openOrderId ? "Unpaid" : "Kitchen only"}
         </Badge>
       </TableCell>
       <TableCell className="text-right text-xs text-muted-foreground">Ring again at POS</TableCell>

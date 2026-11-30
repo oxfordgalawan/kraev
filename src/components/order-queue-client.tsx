@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { CakeLoader } from "@/components/cake-loader";
 import { summarizeKitchenQueuePending } from "@/lib/kitchen-queue-summary";
 import { displayOrderNumber } from "@/lib/order-number";
-import { formatPickupNumber } from "@/lib/pickup-number";
+import { customerOrderTag, customerOrderTagPlain } from "@/lib/customer-order-label";
 import type { KitchenQueueEntry, KitchenQueueStatus } from "@/lib/types";
 import {
   fetchKitchenQueueForStore,
@@ -24,27 +24,16 @@ import { usePickupCall } from "@/hooks/use-pickup-call";
 import { VoiceEnableBar } from "@/components/voice-enable-bar";
 import { CallPickupButton } from "@/components/call-pickup-button";
 
-/** Same pickup # as Orders → Transactions; falls back until pickup is assigned. */
-function queuePickupLabel(entry: KitchenQueueEntry): string {
-  if (entry.pickupNumber != null && entry.pickupNumber >= 1) {
-    return formatPickupNumber(entry.pickupNumber);
-  }
-  const ref = displayOrderNumber(
-    entry.orderNumber ?? undefined,
-    entry.saleId ?? entry.openOrderId ?? entry.id,
-  );
-  return ref.slice(-4);
+function queueEntityId(entry: KitchenQueueEntry): string {
+  return entry.saleId ?? entry.openOrderId ?? entry.id;
 }
 
-/** Padded pickup for Call / speech when digits exist. */
+function queuePickupLabel(entry: KitchenQueueEntry): string {
+  return customerOrderTag(entry.pickupNumber, entry.orderNumber, queueEntityId(entry)).replace(/^#/, "");
+}
+
 function queueCardNumber(entry: KitchenQueueEntry): string {
-  if (entry.pickupNumber != null && entry.pickupNumber >= 1) {
-    return String(entry.pickupNumber).padStart(4, "0");
-  }
-  if (entry.orderNumber != null) {
-    return String(Math.floor(Math.abs(entry.orderNumber)) % 10_000).padStart(4, "0");
-  }
-  return "----";
+  return customerOrderTagPlain(entry.pickupNumber, entry.orderNumber, queueEntityId(entry));
 }
 
 /** Internal 7-digit sale reference (not the pickup counter). */
