@@ -26,11 +26,15 @@ import { SupervisorPinDialog } from "./supervisor-pin-dialog";
 import { SeniorDiscountDialog } from "./senior-discount-dialog";
 import { CakeLoader } from "./cake-loader";
 import { POS_FEATURE_TABLES } from "@/lib/pos-features";
-import type { TransactionDetails } from "./checkout-dialog";
+import type { HeldOrderCreatedPayload, TransactionDetails } from "./checkout-dialog";
+import type { OpenOrder } from "@/lib/types";
 import { PosOpenOrdersAccess } from "@/components/pos-open-orders-sheet";
 
 const CheckoutDialog = lazy(() => import('./checkout-dialog').then((mod) => ({ default: mod.CheckoutDialog })));
 const PaymentSuccessDialog = lazy(() => import('./payment-success-dialog').then(mod => ({ default: mod.PaymentSuccessDialog })));
+const HoldOrderPickupDialog = lazy(() =>
+  import("./hold-order-pickup-dialog").then((mod) => ({ default: mod.HoldOrderPickupDialog })),
+);
 
 export function CartDisplay() {
   const {
@@ -47,7 +51,7 @@ export function CartDisplay() {
     clearSeniorDiscount,
   } = useCart();
   const { user, currentStore, reloadUser } = useAuth();
-  const { serviceMode, setServiceMode } = usePosSession();
+  const { serviceMode, setServiceMode, heldOpenOrder } = usePosSession();
   const { toast } = useToast();
   const [discountInput, setDiscountInput] = useState(discount > 0 ? discount.toString() : '');
   const [isDiscountDialogOpen, setIsDiscountDialogOpen] = useState(false);
@@ -59,6 +63,9 @@ export function CartDisplay() {
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [transactionDetails, setTransactionDetails] = useState<TransactionDetails | null>(null);
   const [servicePromptOpen, setServicePromptOpen] = useState(false);
+  const [holdPickupOpen, setHoldPickupOpen] = useState(false);
+  const [pendingHeldOrder, setPendingHeldOrder] = useState<OpenOrder | null>(null);
+  const [pendingSuggestedPickup, setPendingSuggestedPickup] = useState(0);
 
   const handleCharge = async () => {
     if (cartItems.length === 0 || isCharging || !currentStore) {
@@ -167,8 +174,16 @@ export function CartDisplay() {
     setShowSuccessDialog(true);
   };
   
-  const handleHeldOrderCreated = () => {
+  const handleHeldOrderCreated = (payload: HeldOrderCreatedPayload) => {
     setIsCheckoutOpen(false);
+    setPendingHeldOrder(payload.openOrder);
+    setPendingSuggestedPickup(payload.suggestedPickup);
+    setHoldPickupOpen(true);
+  };
+
+  const handleHoldPickupClose = () => {
+    setHoldPickupOpen(false);
+    setPendingHeldOrder(null);
     clearCart();
     setDiscountInput("");
     setServiceMode(null);
@@ -444,6 +459,18 @@ export function CartDisplay() {
           isOpen={showSuccessDialog}
           onClose={handleSuccessDialogClose}
           details={transactionDetails}
+          suggestedPickupOverride={heldOpenOrder?.pickupNumber ?? undefined}
+        />
+      </Suspense>
+    )}
+
+    {pendingHeldOrder && (
+      <Suspense fallback={<CakeLoader />}>
+        <HoldOrderPickupDialog
+          isOpen={holdPickupOpen}
+          onClose={handleHoldPickupClose}
+          openOrder={pendingHeldOrder}
+          suggestedPickup={pendingSuggestedPickup}
         />
       </Suspense>
     )}

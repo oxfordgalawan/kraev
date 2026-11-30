@@ -15,8 +15,10 @@ import {
 import type { PrinterSlot } from "@/lib/printers/types";
 import {
   isBluetoothPrintFailure,
+  openCashDrawer,
   printCashierReceipt,
   printKitchenCopy,
+  type PrintCashierReceiptOptions,
   type PrintKitchenOptions,
 } from "@/lib/printers/print-sale";
 import type { Sale } from "@/lib/types";
@@ -35,7 +37,12 @@ type BluetoothPrinterSessionContextValue = {
     settings?: StorePrinterSettings,
     options?: PrintKitchenOptions,
   ) => Promise<void>;
-  printReceipt: (sale: Sale, settings?: StorePrinterSettings) => Promise<void>;
+  printReceipt: (
+    sale: Sale,
+    settings?: StorePrinterSettings,
+    options?: PrintCashierReceiptOptions,
+  ) => Promise<void>;
+  kickCashDrawer: (settings?: StorePrinterSettings) => Promise<void>;
   reloadSettings: () => Promise<void>;
 };
 
@@ -120,17 +127,44 @@ export function BluetoothPrinterSessionProvider({
   );
 
   const printReceipt = useCallback(
-    async (sale: Sale, overrideSettings?: StorePrinterSettings) => {
+    async (
+      sale: Sale,
+      overrideSettings?: StorePrinterSettings,
+      options?: PrintCashierReceiptOptions,
+    ) => {
       const ps = overrideSettings ?? settings ?? undefined;
       if (!storeId || !ps) return;
       try {
-        await printCashierReceipt(sale, ps);
+        await printCashierReceipt(sale, ps, options);
       } catch (e) {
         if (isBluetoothPrintFailure(e) && slotUsesBluetooth(ps, "cashier")) {
           showBluetoothFailure({
             slot: "cashier",
             errorText: e.message,
-            onRetryPrint: () => printReceipt(sale, ps),
+            onRetryPrint: () => printReceipt(sale, ps, options),
+          });
+          return;
+        }
+        throw e;
+      }
+    },
+    [settings, showBluetoothFailure, storeId],
+  );
+
+  const kickCashDrawer = useCallback(
+    async (overrideSettings?: StorePrinterSettings) => {
+      const ps = overrideSettings ?? settings ?? undefined;
+      if (!storeId || !ps) {
+        throw new Error("Select a store and configure the cashier printer.");
+      }
+      try {
+        await openCashDrawer(ps);
+      } catch (e) {
+        if (isBluetoothPrintFailure(e) && slotUsesBluetooth(ps, "cashier")) {
+          showBluetoothFailure({
+            slot: "cashier",
+            errorText: e.message,
+            onRetryPrint: () => kickCashDrawer(ps),
           });
           return;
         }
@@ -147,9 +181,10 @@ export function BluetoothPrinterSessionProvider({
       showBluetoothFailure,
       printKitchen,
       printReceipt,
+      kickCashDrawer,
       reloadSettings,
     }),
-    [settings, storeId, showBluetoothFailure, printKitchen, printReceipt, reloadSettings],
+    [settings, storeId, showBluetoothFailure, printKitchen, printReceipt, kickCashDrawer, reloadSettings],
   );
 
   return (

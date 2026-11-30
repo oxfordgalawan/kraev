@@ -239,6 +239,8 @@ export type OpenOrder = {
   note?: string | null;
   /** Random 7-digit customer-facing id assigned when the hold is created. */
   orderNumber?: number;
+  /** Daily counter tag for the customer (set at Pay later, same as paid sales). */
+  pickupNumber?: number | null;
   createdAt: Date;
   createdByUserId?: string | null;
   createdByName?: string | null;

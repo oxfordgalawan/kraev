@@ -4,7 +4,6 @@ import React, { createContext, useCallback, useContext, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/context/cart-context";
 import { usePosSession } from "@/context/pos-session-context";
-import { deleteOpenOrder } from "@/services/open-order-service";
 import type { FloorPlanTable, OpenOrder } from "@/lib/types";
 import { openOrderServiceLabel } from "@/lib/order-service-label";
 import { useToast } from "@/hooks/use-toast";
@@ -34,7 +33,7 @@ const ResumeOpenOrderContext = createContext<ResumeOpenOrderContextValue | null>
 export function ResumeOpenOrderProvider({ children }: { children: React.ReactNode }) {
   const [resumeBlocked, setResumeBlocked] = useState<OpenOrder | null>(null);
   const { cartItems, restoreCartFromSnapshot } = useCart();
-  const { setSelectedTable, setServiceMode } = usePosSession();
+  const { setSelectedTable, setServiceMode, setHeldOpenOrder } = usePosSession();
   const router = useRouter();
   const { toast } = useToast();
 
@@ -49,8 +48,11 @@ export function ResumeOpenOrderProvider({ children }: { children: React.ReactNod
         setSelectedTable(tableChipFromOpenOrder(o));
         const mode = openOrderServiceLabel(o);
         setServiceMode(mode === "dine-in" ? "dine-in" : "takeout");
-        await deleteOpenOrder(o.id);
-        toast({ title: "Order loaded" });
+        setHeldOpenOrder(o);
+        toast({
+          title: "Order loaded",
+          description: "Complete checkout at POS to record the sale in Orders.",
+        });
         router.push("/pos");
       } catch (e) {
         toast({

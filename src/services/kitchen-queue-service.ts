@@ -19,6 +19,26 @@ function newId(): string {
     : `kq-${Date.now()}`;
 }
 
+/** Kitchen tickets for the day that never became a paid sale (Pay later / skipped checkout). */
+export async function fetchUnpaidKitchenQueueForStore(
+  storeId: string,
+  day: Date = new Date(),
+): Promise<KitchenQueueEntry[]> {
+  const supabase = getSupabase();
+  const from = startOfDay(day).toISOString();
+  const to = endOfDay(day).toISOString();
+  const { data, error } = await supabase
+    .from("kitchen_queue")
+    .select("*")
+    .eq("store_id", storeId)
+    .is("sale_id", null)
+    .gte("queued_at", from)
+    .lte("queued_at", to)
+    .order("queued_at", { ascending: false });
+  assertNoError(error, "fetchUnpaidKitchenQueueForStore");
+  return (data ?? []).map((row) => rowToKitchenQueueEntry(row));
+}
+
 export async function fetchKitchenQueueForStore(
   storeId: string,
   status: KitchenQueueStatus,
@@ -101,7 +121,7 @@ export async function upsertKitchenQueueFromOpenOrder(order: OpenOrder): Promise
     open_order_id: order.id,
     sale_id: null,
     order_number: order.orderNumber ?? null,
-    pickup_number: null,
+    pickup_number: order.pickupNumber ?? null,
     service_type: order.serviceType ?? null,
     cashier_name: order.createdByName?.trim() || null,
     items,
@@ -118,6 +138,18 @@ export async function upsertKitchenQueueFromOpenOrder(order: OpenOrder): Promise
 
   const { error } = await supabase.from("kitchen_queue").insert({ id: newId(), ...row });
   assertNoError(error, "upsertKitchenQueueFromOpenOrder insert");
+}
+
+export async function updateKitchenQueuePickupByOpenOrderId(
+  openOrderId: string,
+  pickupNumber: number,
+): Promise<void> {
+  const supabase = getSupabase();
+  const { error } = await supabase
+    .from("kitchen_queue")
+    .update({ pickup_number: pickupNumber })
+    .eq("open_order_id", openOrderId);
+  assertNoError(error, "updateKitchenQueuePickupByOpenOrderId");
 }
 
 export async function upsertKitchenQueueFromSale(sale: Sale, cashierName?: string | null): Promise<void> {

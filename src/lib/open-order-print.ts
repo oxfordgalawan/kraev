@@ -33,6 +33,7 @@ export function openOrderToKitchenSale(o: OpenOrder): Sale {
     tableLabel: o.tableLabel,
     serviceType: o.serviceType ?? openOrderServiceLabel(o),
     orderNumber: o.orderNumber,
+    pickupNumber: o.pickupNumber ?? undefined,
   };
 }
 

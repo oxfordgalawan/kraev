@@ -148,10 +148,11 @@ export async function printKitchenCopy(
   await printToSlot(settings, "kitchen", sale, "kitchen");
 }
 
-async function kickCashDrawerIfEnabled(settings?: StorePrinterSettings): Promise<void> {
-  if (!settings?.kickDrawerAfterCashierPrint) return;
+async function sendCashDrawerKick(settings?: StorePrinterSettings): Promise<void> {
   const device = deviceForSlot(settings, "cashier");
-  if (!device?.enabled) return;
+  if (!device?.enabled) {
+    throw new Error("Cashier printer is not configured or enabled.");
+  }
 
   const bytes = buildCashDrawerKickEscPos();
 
@@ -169,16 +170,38 @@ async function kickCashDrawerIfEnabled(settings?: StorePrinterSettings): Promise
       await printIpRaw(device, bytes);
       break;
     default:
-      break;
+      throw new Error("Cash drawer requires a Bluetooth, USB, or network cashier printer.");
   }
 }
+
+/** Manual drawer open from POS / Orders (does not depend on auto-kick setting). */
+export async function openCashDrawer(settings?: StorePrinterSettings): Promise<void> {
+  await sendCashDrawerKick(settings);
+}
+
+async function kickCashDrawerIfEnabled(settings?: StorePrinterSettings): Promise<void> {
+  if (!settings?.kickDrawerAfterCashierPrint) return;
+  try {
+    await sendCashDrawerKick(settings);
+  } catch {
+    /* optional after receipt */
+  }
+}
+
+export type PrintCashierReceiptOptions = {
+  /** Default true for checkout; use false when reprinting from Orders. */
+  kickDrawer?: boolean;
+};
 
 export async function printCashierReceipt(
   sale: Sale,
   settings?: StorePrinterSettings,
+  options?: PrintCashierReceiptOptions,
 ): Promise<void> {
   await printToSlot(settings, "cashier", sale, "receipt");
-  await kickCashDrawerIfEnabled(settings);
+  if (options?.kickDrawer !== false) {
+    await kickCashDrawerIfEnabled(settings);
+  }
 }
 
 export async function printTestPage(

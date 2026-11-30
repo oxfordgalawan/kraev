@@ -6,6 +6,10 @@ import type { DateRange } from "react-day-picker";
 import { OrderHistoryClient } from "@/components/order-history-client";
 import { getSalesInRange } from "@/services/sales-service";
 import { getPaymentsInRange } from "@/services/payment-service";
+import { fetchOpenOrdersForStores } from "@/services/open-order-service";
+import { fetchUnpaidKitchenQueueForStore } from "@/services/kitchen-queue-service";
+import type { KitchenQueueEntry, OpenOrder } from "@/lib/types";
+import { isWithinInterval } from "date-fns";
 import { useAuth } from "@/context/auth-context";
 import { PageLoader } from "@/components/cake-loader";
 import type { Sale, Payment } from "@/lib/types";
@@ -27,6 +31,8 @@ export default function PosOrdersPage() {
   });
   const [fetchingRange, setFetchingRange] = useState(false);
   const [loadedRangeKey, setLoadedRangeKey] = useState<string | null>(null);
+  const [unpaidOpenOrders, setUnpaidOpenOrders] = useState<OpenOrder[]>([]);
+  const [unpaidKitchenQueue, setUnpaidKitchenQueue] = useState<KitchenQueueEntry[]>([]);
 
   const storeId = currentStore?.id;
 
@@ -37,17 +43,34 @@ export default function PosOrdersPage() {
       const key = `${storeId}:${bounds.from.toISOString()}:${bounds.to.toISOString()}`;
       setFetchingRange(true);
       try {
-        const [fetchedSales, fetchedPayments] = await Promise.all([
+        const day = bounds.from;
+        const [fetchedSales, fetchedPayments, openOrders, kitchenUnpaid] = await Promise.all([
           getSalesInRange(storeId, bounds.from, bounds.to),
           getPaymentsInRange(storeId, bounds.from, bounds.to),
+          fetchOpenOrdersForStores([storeId]),
+          fetchUnpaidKitchenQueueForStore(storeId, day),
         ]);
+        const openInRange = openOrders.filter((o) =>
+          isWithinInterval(o.createdAt, { start: bounds.from, end: bounds.to }),
+        );
+        const kitchenInRange = kitchenUnpaid.filter((k) =>
+          isWithinInterval(k.queuedAt, { start: bounds.from, end: bounds.to }),
+        );
+        const linkedOpenIds = new Set(openInRange.map((o) => o.id));
+        const kitchenOnly = kitchenInRange.filter(
+          (k) => !k.saleId && (!k.openOrderId || !linkedOpenIds.has(k.openOrderId)),
+        );
         setSales(fetchedSales);
         setPayments(fetchedPayments);
+        setUnpaidOpenOrders(openInRange);
+        setUnpaidKitchenQueue(kitchenOnly);
         setLoadedRangeKey(key);
       } catch (err) {
         console.error("Failed to load orders:", err);
         setSales([]);
         setPayments([]);
+        setUnpaidOpenOrders([]);
+        setUnpaidKitchenQueue([]);
         setLoadedRangeKey(key);
       } finally {
         setFetchingRange(false);
@@ -91,6 +114,8 @@ export default function PosOrdersPage() {
           key={`${currentStore.id}-${loadedRangeKey ?? "none"}`}
           initialSales={sales}
           initialPayments={payments}
+          unpaidOpenOrders={unpaidOpenOrders}
+          unpaidKitchenQueue={unpaidKitchenQueue}
           variant="embedded"
           dateRange={ordersDate}
           onDateRangeChange={handleDateRangeChange}

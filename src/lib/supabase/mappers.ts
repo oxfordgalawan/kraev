@@ -255,6 +255,7 @@ export function rowToOpenOrder(row: Record<string, unknown>): OpenOrder {
         : null,
     note: row.note as string | null,
     orderNumber: typeof row.order_number === 'number' ? row.order_number : undefined,
+    pickupNumber: typeof row.pickup_number === 'number' ? row.pickup_number : null,
     createdAt: toDate(row.created_at),
     createdByUserId: row.created_by_user_id as string | null,
     createdByName: row.created_by_name as string | null,

@@ -194,6 +194,15 @@ export async function updateSaleTableAssignment(
   assertNoError(error, 'updateSaleTableAssignment');
 }
 
+export async function allocatePickupNumber(storeId: string): Promise<number> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase.rpc("allocate_pickup_number", { p_store_id: storeId });
+  assertNoError(error, "allocatePickupNumber");
+  const n = Number(data);
+  if (!Number.isFinite(n) || n < 1) throw new Error("Could not allocate order number.");
+  return n;
+}
+
 export async function updateSalePickupNumber(saleId: string, pickupNumber: number): Promise<void> {
   const supabase = getSupabase();
   const { error } = await supabase.from('sales').update({ pickup_number: pickupNumber }).eq('id', saleId);

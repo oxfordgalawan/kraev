@@ -374,6 +374,9 @@ export function OrderQueueClient({ storeId }: { storeId: string }) {
         </TabsContent>
 
         <TabsContent value="completed" className="mt-0">
+          <p className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            Food Ready marks kitchen done only. A row appears in Orders after checkout at POS (Pay or Unpaid → pay).
+          </p>
           <QueueGrid
             entries={completed}
             readOnly

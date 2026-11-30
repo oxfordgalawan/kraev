@@ -19,13 +19,11 @@ import {
 } from "@/components/ui/dialog";
 import { Separator } from './ui/separator';
 import { Wallet, Banknote, Calendar as CalendarIcon, UserPlus, Search } from 'lucide-react';
-import { recordSale } from '@/services/sales-service';
-import { createOpenOrder, OPEN_ORDERS_REFRESH_EVENT } from '@/services/open-order-service';
+import { allocatePickupNumber, recordSale } from '@/services/sales-service';
+import { createOpenOrder, deleteOpenOrder, OPEN_ORDERS_REFRESH_EVENT } from '@/services/open-order-service';
 import { useCart } from '@/context/cart-context';
 import { useAuth } from '@/context/auth-context';
 import { usePosSession } from '@/context/pos-session-context';
-import { displayOrderNumber } from '@/lib/order-number';
-import { printKitchenForOpenOrder } from '@/lib/open-order-print';
 import { upsertKitchenQueueFromSale } from '@/services/kitchen-queue-service';
 import type { OpenOrder } from '@/lib/types';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -43,6 +41,11 @@ import { useToast } from '@/hooks/use-toast';
 const CHECKOUT_SHOW_ON_CREDIT = false;
 /** Set to true to show the pre-order checkbox and fields again. */
 const CHECKOUT_SHOW_PRE_ORDER = false;
+
+export type HeldOrderCreatedPayload = {
+  openOrder: OpenOrder;
+  suggestedPickup: number;
+};
 
 export interface TransactionDetails {
   total: number;
@@ -62,7 +65,7 @@ interface CheckoutDialogProps {
   subtotal: number;
   onCharge: () => Promise<void>;
   onTransactionComplete: (details: TransactionDetails) => void;
-  onHeldOrderCreated: () => void;
+  onHeldOrderCreated: (payload: HeldOrderCreatedPayload) => void;
   isCharging: boolean;
   /** Set when opening Pay after cashier chose dine-in or takeout on the POS. */
   serviceType: 'dine-in' | 'takeout';
@@ -151,7 +154,7 @@ export function CheckoutDialog({
   const [holdInProgress, setHoldInProgress] = useState(false);
   const { cartItems, discount, manualDiscount, seniorDiscountDetails } = useCart();
   const { currentStore, user } = useAuth();
-  const { selectedTable } = usePosSession();
+  const { selectedTable, heldOpenOrder, setHeldOpenOrder } = usePosSession();
   const { toast } = useToast();
   
   const form = useForm<CheckoutFormValues>({
@@ -259,16 +262,9 @@ export function CheckoutDialog({
         createdByUserId: user?.id ?? null,
         createdByName: user?.fullName ?? null,
       };
-      void printKitchenForOpenOrder(held);
-      toast({
-        title: "Order held",
-        description: `Unpaid #${displayOrderNumber(orderNumber, id)} at ${currentStore.name} — open Unpaid to collect payment.`,
-      });
+      const suggestedPickup = await allocatePickupNumber(currentStore.id);
       onOpenChange(false);
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event(OPEN_ORDERS_REFRESH_EVENT));
-      }
-      onHeldOrderCreated();
+      onHeldOrderCreated({ openOrder: held, suggestedPickup });
     } catch (error) {
       console.error("Pay later failed", error);
       toast({
@@ -358,6 +354,18 @@ export function CheckoutDialog({
       void upsertKitchenQueueFromSale(saleForPrint, user?.fullName ?? null).catch((e) =>
         console.warn("Kitchen queue upsert failed:", e),
       );
+
+      if (heldOpenOrder) {
+        try {
+          await deleteOpenOrder(heldOpenOrder.id);
+          setHeldOpenOrder(null);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(OPEN_ORDERS_REFRESH_EVENT));
+          }
+        } catch (e) {
+          console.warn("Could not clear held open order after sale:", e);
+        }
+      }
 
       onTransactionComplete({
         total: total,

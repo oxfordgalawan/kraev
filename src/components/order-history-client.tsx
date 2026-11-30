@@ -7,9 +7,9 @@ import { format, startOfDay, endOfDay, isWithinInterval, startOfMonth, endOfMont
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import type { Sale, Payment } from '@/lib/types';
+import type { Sale, Payment, OpenOrder, KitchenQueueEntry } from '@/lib/types';
 import { Button } from './ui/button';
-import { History, Eye, Ban, Calendar as CalendarIcon, HandCoins, UtensilsCrossed, ShoppingBag, Printer, HandPlatter } from 'lucide-react';
+import { History, Eye, Ban, Calendar as CalendarIcon, HandCoins, UtensilsCrossed, ShoppingBag, Printer, HandPlatter, Receipt, Vault } from 'lucide-react';
 import { TransactionItemsDialog } from './transaction-items-dialog';
 import { useAuth } from '@/context/auth-context';
 import { SupervisorPinDialog } from './supervisor-pin-dialog';
@@ -27,13 +27,24 @@ import { AssignTableDialog } from '@/components/assign-table-dialog';
 import { updateSaleTableAssignment } from '@/services/sales-service';
 import { POS_FEATURE_TABLES } from '@/lib/pos-features';
 import { getStorePrinterSettings } from '@/services/printer-settings-service';
-import { isBluetoothPrintFailure, printKitchenCopy } from '@/lib/printers/print-sale';
+import {
+  isBluetoothPrintFailure,
+  openCashDrawer,
+  printCashierReceipt,
+  printKitchenCopy,
+} from '@/lib/printers/print-sale';
 import { useBluetoothPrinterSession } from '@/context/bluetooth-printer-session-context';
 import { formatPickupNumber } from '@/lib/pickup-number';
 import { displayOrderNumber } from '@/lib/order-number';
 import { usePickupCall } from '@/hooks/use-pickup-call';
 import { VoiceEnableBar } from '@/components/voice-enable-bar';
 import { CallPickupButton } from '@/components/call-pickup-button';
+
+function isPaidSale(sale: Sale): boolean {
+  if (sale.status === 'VOIDED') return false;
+  if (sale.onCredit) return true;
+  return Boolean(sale.isPaidInFull || sale.amountPaid > 0);
+}
 
 function StatCard({ icon: Icon, title, value, color }: { icon?: React.ElementType, title: string, value: string | number, color: string }) {
   return (
@@ -88,9 +99,13 @@ export function OrderHistoryClient({
   dateRange: dateRangeProp,
   onDateRangeChange,
   onSalesChange,
+  unpaidOpenOrders = [],
+  unpaidKitchenQueue = [],
 }: {
   initialSales: Sale[];
   initialPayments: Payment[];
+  unpaidOpenOrders?: OpenOrder[];
+  unpaidKitchenQueue?: KitchenQueueEntry[];
   /** `embedded`: compact header for POS Orders (parent page supplies title). */
   variant?: 'standalone' | 'embedded';
   /** Controlled calendar range (POS Orders page). */
@@ -114,6 +129,8 @@ export function OrderHistoryClient({
   const [isPinDialogOpen, setIsPinDialogOpen] = useState(false);
   const [isConfirmVoidOpen, setIsConfirmVoidOpen] = useState(false);
   const [printingKitchenSaleId, setPrintingKitchenSaleId] = useState<string | null>(null);
+  const [printingReceiptSaleId, setPrintingReceiptSaleId] = useState<string | null>(null);
+  const [openingDrawer, setOpeningDrawer] = useState(false);
   const [servingSaleId, setServingSaleId] = useState<string | null>(null);
   const { user, currentStore } = useAuth();
   const { toast } = useToast();
@@ -228,6 +245,57 @@ export function OrderHistoryClient({
     }
   }
 
+  const handleOpenDrawer = async () => {
+    if (!currentStore) return;
+    setOpeningDrawer(true);
+    try {
+      const printerSettings = await getStorePrinterSettings(currentStore.id);
+      if (btSession?.storeId === currentStore.id) {
+        await btSession.kickCashDrawer(printerSettings);
+      } else {
+        await openCashDrawer(printerSettings);
+      }
+      toast({ title: 'Cash drawer opened' });
+    } catch (error) {
+      if (!isBluetoothPrintFailure(error)) {
+        toast({
+          variant: 'destructive',
+          title: 'Could not open drawer',
+          description: error instanceof Error ? error.message : 'Check cashier printer settings.',
+        });
+      }
+    } finally {
+      setOpeningDrawer(false);
+    }
+  };
+
+  const handleReceiptReprint = async (sale: Sale) => {
+    if (!currentStore || !isPaidSale(sale)) return;
+    setPrintingReceiptSaleId(sale.id);
+    try {
+      const printerSettings = await getStorePrinterSettings(currentStore.id);
+      if (btSession?.storeId === currentStore.id) {
+        await btSession.printReceipt(sale, printerSettings, { kickDrawer: false });
+      } else {
+        await printCashierReceipt(sale, printerSettings, { kickDrawer: false });
+      }
+      toast({
+        title: 'Receipt sent',
+        description: 'Sent to the cashier printer.',
+      });
+    } catch (error) {
+      if (!isBluetoothPrintFailure(error)) {
+        toast({
+          variant: 'destructive',
+          title: 'Receipt print failed',
+          description: error instanceof Error ? error.message : 'Check printer settings.',
+        });
+      }
+    } finally {
+      setPrintingReceiptSaleId(null);
+    }
+  };
+
   const handleKitchenReprint = async (sale: Sale) => {
     if (!currentStore || sale.status === 'VOIDED') return;
     setPrintingKitchenSaleId(sale.id);
@@ -254,6 +322,54 @@ export function OrderHistoryClient({
       setPrintingKitchenSaleId(null);
     }
   };
+
+  const unpaidRowCount = unpaidOpenOrders.length + unpaidKitchenQueue.length;
+
+  const renderUnpaidOpenRow = (o: OpenOrder) => (
+    <TableRow key={`open-${o.id}`} className="bg-amber-50/80 hover:bg-amber-50">
+      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+        {format(o.createdAt, "MMM d, h:mm a")}
+      </TableCell>
+      <TableCell className="text-lg font-bold tabular-nums text-amber-900">
+        #{displayOrderNumber(o.orderNumber, o.id).slice(-4)}
+      </TableCell>
+      <TableCell>
+        <span className="font-semibold tabular-nums text-amber-900">₱{o.total.toFixed(2)}</span>
+        <span className="mt-0.5 block max-w-[220px] truncate text-xs text-muted-foreground">
+          {o.items.map((i) => `${i.name} (×${i.quantity})`).join(", ")}
+        </span>
+      </TableCell>
+      <TableCell>
+        <Badge variant="outline" className="border-amber-500 bg-amber-100 text-amber-950">
+          Unpaid — collect on POS
+        </Badge>
+      </TableCell>
+      <TableCell className="text-right text-xs text-muted-foreground">Open Unpaid to pay</TableCell>
+    </TableRow>
+  );
+
+  const renderUnpaidKitchenRow = (k: KitchenQueueEntry) => (
+    <TableRow key={`kitchen-${k.id}`} className="bg-amber-50/80 hover:bg-amber-50">
+      <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+        {format(k.readyAt ?? k.queuedAt, "MMM d, h:mm a")}
+      </TableCell>
+      <TableCell className="text-lg font-bold tabular-nums text-amber-900">
+        #{displayOrderNumber(k.orderNumber ?? undefined, k.saleId ?? k.openOrderId ?? k.id).slice(-4)}
+      </TableCell>
+      <TableCell>
+        <span className="text-sm font-medium text-amber-950">No sale recorded</span>
+        <span className="mt-0.5 block max-w-[220px] truncate text-xs text-muted-foreground">
+          {k.items.map((i) => `${i.name} (×${i.quantity})`).join(", ")}
+        </span>
+      </TableCell>
+      <TableCell>
+        <Badge variant="outline" className="border-amber-500 bg-amber-100 text-amber-950">
+          Kitchen only
+        </Badge>
+      </TableCell>
+      <TableCell className="text-right text-xs text-muted-foreground">Ring again at POS</TableCell>
+    </TableRow>
+  );
 
   const renderEmbeddedRow = (transaction: CombinedTransaction) => {
     if (transaction.type === 'Payment') {
@@ -321,6 +437,19 @@ export function OrderHistoryClient({
                 onClick={() => setSaleAssignTarget(sale)}
               >
                 Table
+              </Button>
+            ) : null}
+            {isPaidSale(sale) ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="gap-1"
+                disabled={printingReceiptSaleId === sale.id}
+                onClick={() => void handleReceiptReprint(sale)}
+              >
+                <Receipt className="h-3.5 w-3.5" />
+                {printingReceiptSaleId === sale.id ? 'Printing…' : 'Receipt'}
               </Button>
             ) : null}
             <Button
@@ -415,14 +544,28 @@ export function OrderHistoryClient({
             </TableCell>
             <TableCell className={`text-right font-bold ${sale.status === 'VOIDED' ? 'line-through text-muted-foreground' : ''}`}>₱{sale.total.toFixed(2)}</TableCell>
             <TableCell className="text-right">
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setSelectedSale(sale)}>
+                <div className="flex flex-wrap justify-end gap-0.5">
+                  {isPaidSale(sale) ? (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      title="Reprint cashier receipt"
+                      disabled={printingReceiptSaleId === sale.id}
+                      onClick={() => void handleReceiptReprint(sale)}
+                    >
+                      <Receipt className="h-4 w-4" />
+                    </Button>
+                  ) : null}
+                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setSelectedSale(sale)}>
                     <Eye className="h-4 w-4" />
-                </Button>
-                {sale.status !== 'VOIDED' && (
-                  <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleVoidClick(sale)}>
-                      <Ban className="h-4 w-4" />
                   </Button>
-                )}
+                  {sale.status !== 'VOIDED' && (
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleVoidClick(sale)}>
+                      <Ban className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
             </TableCell>
         </TableRow>
     );
@@ -444,6 +587,19 @@ export function OrderHistoryClient({
         ) : (
           <h1 className="text-2xl font-bold tracking-tight">Orders</h1>
         )}
+        <div className="flex flex-wrap items-center gap-2">
+        {currentStore ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="gap-2"
+            disabled={openingDrawer}
+            onClick={() => void handleOpenDrawer()}
+          >
+            <Vault className="h-4 w-4" />
+            {openingDrawer ? 'Opening…' : 'Open drawer'}
+          </Button>
+        ) : null}
         <Popover>
             <PopoverTrigger asChild>
                 <Button
@@ -505,6 +661,7 @@ export function OrderHistoryClient({
                 )}
             </PopoverContent>
         </Popover>
+        </div>
       </div>
 
       {variant === 'standalone' && (
@@ -537,15 +694,17 @@ export function OrderHistoryClient({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {unpaidOpenOrders.map(renderUnpaidOpenRow)}
+                  {unpaidKitchenQueue.map(renderUnpaidKitchenRow)}
                   {transactions.length > 0 ? (
                     transactions.map((t) => renderEmbeddedRow(t))
-                  ) : (
+                  ) : unpaidRowCount === 0 ? (
                     <TableRow>
                       <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
                         No transactions for this date.
                       </TableCell>
                     </TableRow>
-                  )}
+                  ) : null}
                 </TableBody>
               </Table>
             ) : (

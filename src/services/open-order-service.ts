@@ -68,6 +68,12 @@ export async function deleteOpenOrder(id: string): Promise<void> {
   assertNoError(error, "deleteOpenOrder");
 }
 
+export async function updateOpenOrderPickupNumber(id: string, pickupNumber: number): Promise<void> {
+  const supabase = getSupabase();
+  const { error } = await supabase.from("open_orders").update({ pickup_number: pickupNumber }).eq("id", id);
+  assertNoError(error, "updateOpenOrderPickupNumber");
+}
+
 export async function updateOpenOrderAssignment(
   id: string,
   patch: {
