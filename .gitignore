@@ -15,6 +15,12 @@ public/sw.js.map
 public/workbox-*.js
 public/workbox-*.js.map
 
+# Piper/WASM voice assets (~200MB); npm run copy:piper + download:piper-voices locally
+public/onnx/
+public/worker/
+public/piper/
+public/piper-tts-web.js
+
 # Next.js
 /.next/
 /out/
