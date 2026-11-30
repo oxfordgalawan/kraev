@@ -52,47 +52,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   
   const initializeAuth = useCallback(async () => {
     setAuthReady(false);
-    const storedUser = localStorage.getItem('kraev-pos-user');
-    
-    if (storedUser) {
-      try {
-        const parsedUser = JSON.parse(storedUser) as User;
-        setUser(parsedUser);
-        
-        const allStores = await getStores();
-        let userStores = allStores;
-        
-        if (parsedUser.role !== 'Admin' && parsedUser.role !== 'Owner') {
-          userStores = allStores.filter(s => parsedUser.accessibleStoreIds.includes(s.id));
-        }
-        setStores(userStores);
-        
-        const storedStoreData = localStorage.getItem('kraev-pos-store');
-        let storeToLoad = null;
-        if (storedStoreData) {
+    try {
+      const storedUser = localStorage.getItem('kraev-pos-user');
+
+      if (storedUser) {
+        try {
+          const parsedUser = JSON.parse(storedUser) as User;
+          setUser(parsedUser);
+
+          const allStores = await getStores();
+          let userStores = allStores;
+
+          if (parsedUser.role !== 'Admin' && parsedUser.role !== 'Owner') {
+            userStores = allStores.filter(s => parsedUser.accessibleStoreIds.includes(s.id));
+          }
+          setStores(userStores);
+
+          const storedStoreData = localStorage.getItem('kraev-pos-store');
+          let storeToLoad = null;
+          if (storedStoreData) {
             const storedStore = JSON.parse(storedStoreData);
             if (userStores.some(s => s.id === storedStore.id)) {
-                storeToLoad = storedStore;
+              storeToLoad = storedStore;
             }
-        }
-        
-        if (!storeToLoad) {
+          }
+
+          if (!storeToLoad) {
             storeToLoad = userStores.find(s => s.id === parsedUser.defaultStoreId) || userStores[0] || null;
-        }
+          }
 
-        if (storeToLoad) {
-          _setCurrentStore(storeToLoad);
+          if (storeToLoad) {
+            _setCurrentStore(storeToLoad);
+          }
+        } catch (error) {
+          console.error("Auth initialization failed:", error);
+          clearAuthAndStore();
+          router.replace('/login');
         }
-
-      } catch (error) {
-        console.error("Auth initialization failed:", error);
+      } else {
         clearAuthAndStore();
-        router.replace('/login');
       }
-    } else {
-      clearAuthAndStore();
+    } finally {
+      setAuthReady(true);
     }
-    setAuthReady(true);
   }, [clearAuthAndStore, router]);
 
   useEffect(() => {
