@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import net from "net";
 
 export async function POST(request: Request) {
-  let body: { host?: string; port?: number; text?: string };
+  let body: { host?: string; port?: number; text?: string; bytesBase64?: string };
   try {
     body = await request.json();
   } catch {
@@ -17,7 +17,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "host is required." }, { status: 400 });
   }
 
-  const payload = Buffer.from(`\x1b\x40${text}\n\n\x1d\x56\x00`, "utf8");
+  let payload: Buffer;
+  if (body.bytesBase64?.trim()) {
+    try {
+      payload = Buffer.from(body.bytesBase64, "base64");
+    } catch {
+      return NextResponse.json({ error: "Invalid bytesBase64." }, { status: 400 });
+    }
+  } else {
+    payload = Buffer.from(`\x1b\x40${text}\n\n\x1d\x56\x00`, "utf8");
+  }
 
   try {
     await new Promise<void>((resolve, reject) => {

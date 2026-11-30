@@ -9,12 +9,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge';
 import type { Sale, Payment } from '@/lib/types';
 import { Button } from './ui/button';
-import { History, Eye, Ban, Calendar as CalendarIcon, HandCoins, UtensilsCrossed, ShoppingBag, Printer } from 'lucide-react';
+import { History, Eye, Ban, Calendar as CalendarIcon, HandCoins, UtensilsCrossed, ShoppingBag, Printer, HandPlatter } from 'lucide-react';
 import { TransactionItemsDialog } from './transaction-items-dialog';
 import { useAuth } from '@/context/auth-context';
 import { SupervisorPinDialog } from './supervisor-pin-dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from './ui/alert-dialog';
-import { voidSale } from '@/services/sales-service';
+import { markSaleServed, voidSale } from '@/services/sales-service';
 import { useToast } from '@/hooks/use-toast';
 import { Popover, PopoverTrigger, PopoverContent } from './ui/popover';
 import { Calendar } from './ui/calendar';
@@ -27,8 +27,13 @@ import { AssignTableDialog } from '@/components/assign-table-dialog';
 import { updateSaleTableAssignment } from '@/services/sales-service';
 import { POS_FEATURE_TABLES } from '@/lib/pos-features';
 import { getStorePrinterSettings } from '@/services/printer-settings-service';
-import { printKitchenCopy } from '@/lib/printers/print-sale';
+import { isBluetoothPrintFailure, printKitchenCopy } from '@/lib/printers/print-sale';
+import { useBluetoothPrinterSession } from '@/context/bluetooth-printer-session-context';
 import { formatPickupNumber } from '@/lib/pickup-number';
+import { displayOrderNumber } from '@/lib/order-number';
+import { usePickupCall } from '@/hooks/use-pickup-call';
+import { VoiceEnableBar } from '@/components/voice-enable-bar';
+import { CallPickupButton } from '@/components/call-pickup-button';
 
 function StatCard({ icon: Icon, title, value, color }: { icon?: React.ElementType, title: string, value: string | number, color: string }) {
   return (
@@ -48,11 +53,17 @@ type CombinedTransaction = (Sale & { type: 'Sale' }) | (Payment & { type: 'Payme
 
 function SaleServiceCell({ sale }: { sale: Sale }) {
   const label = saleServiceLabel(sale);
+  const servedBadge = sale.servedAt ? (
+    <Badge className="w-fit bg-emerald-100 font-normal text-emerald-900 hover:bg-emerald-100">Served</Badge>
+  ) : null;
   if (label === 'takeout') {
     return (
-      <Badge variant="secondary" className="font-normal">
-        Takeout
-      </Badge>
+      <div className="flex flex-col items-start gap-1">
+        <Badge variant="secondary" className="font-normal">
+          Takeout
+        </Badge>
+        {servedBadge}
+      </div>
     );
   }
   const tbl = sale.tableLabel?.trim();
@@ -65,6 +76,7 @@ function SaleServiceCell({ sale }: { sale: Sale }) {
       {tbl ? (
         <span className="max-w-[140px] truncate text-xs text-muted-foreground">{tableChipDisplayText(tbl)}</span>
       ) : null}
+      {servedBadge}
     </div>
   );
 }
@@ -102,8 +114,11 @@ export function OrderHistoryClient({
   const [isPinDialogOpen, setIsPinDialogOpen] = useState(false);
   const [isConfirmVoidOpen, setIsConfirmVoidOpen] = useState(false);
   const [printingKitchenSaleId, setPrintingKitchenSaleId] = useState<string | null>(null);
+  const [servingSaleId, setServingSaleId] = useState<string | null>(null);
   const { user, currentStore } = useAuth();
   const { toast } = useToast();
+  const btSession = useBluetoothPrinterSession();
+  const pickupCall = usePickupCall();
 
   useEffect(() => {
     onSalesChange?.(sales);
@@ -165,6 +180,33 @@ export function OrderHistoryClient({
     setIsConfirmVoidOpen(true);
   };
 
+  const handleMarkServed = async (sale: Sale) => {
+    if (!user || sale.status === 'VOIDED' || sale.servedAt) return;
+    setServingSaleId(sale.id);
+    try {
+      await markSaleServed(sale.id, user.id);
+      const servedAt = new Date();
+      setSales((prev) =>
+        prev.map((s) => (s.id === sale.id ? { ...s, servedAt, servedBy: user.id } : s)),
+      );
+      toast({
+        title: 'Marked as served',
+        description:
+          sale.pickupNumber != null
+            ? `Pickup #${formatPickupNumber(sale.pickupNumber)} — removed from kitchen queue.`
+            : 'Order removed from kitchen queue.',
+      });
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        title: 'Could not mark served',
+        description: error instanceof Error ? error.message : 'Please try again.',
+      });
+    } finally {
+      setServingSaleId(null);
+    }
+  };
+
   const executeVoid = async () => {
     if (!saleToVoid || !user) return;
     try {
@@ -191,17 +233,23 @@ export function OrderHistoryClient({
     setPrintingKitchenSaleId(sale.id);
     try {
       const printerSettings = await getStorePrinterSettings(currentStore.id);
-      await printKitchenCopy(sale, printerSettings);
+      if (btSession?.storeId === currentStore.id) {
+        await btSession.printKitchen(sale, printerSettings);
+      } else {
+        await printKitchenCopy(sale, printerSettings);
+      }
       toast({
         title: 'Kitchen ticket sent',
         description: 'Sent to the kitchen printer.',
       });
     } catch (error) {
-      toast({
-        variant: 'destructive',
-        title: 'Kitchen print failed',
-        description: error instanceof Error ? error.message : 'Check printer settings.',
-      });
+      if (!isBluetoothPrintFailure(error)) {
+        toast({
+          variant: 'destructive',
+          title: 'Kitchen print failed',
+          description: error instanceof Error ? error.message : 'Check printer settings.',
+        });
+      }
     } finally {
       setPrintingKitchenSaleId(null);
     }
@@ -232,10 +280,15 @@ export function OrderHistoryClient({
     }
 
     const sale = transaction;
+    const saleClosed = sale.status === 'VOIDED' || Boolean(sale.servedAt);
     return (
       <TableRow
         key={sale.id}
-        className={`cursor-pointer hover:bg-muted/50 ${sale.status === 'VOIDED' ? 'bg-destructive/10' : ''}`}
+        className={cn(
+          'cursor-pointer hover:bg-muted/50',
+          sale.status === 'VOIDED' && 'bg-destructive/10',
+          sale.servedAt && sale.status !== 'VOIDED' && 'bg-emerald-50/60 dark:bg-emerald-950/20',
+        )}
         onClick={() => setSelectedSale(sale)}
       >
         <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
@@ -264,7 +317,7 @@ export function OrderHistoryClient({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={sale.status === 'VOIDED'}
+                disabled={saleClosed}
                 onClick={() => setSaleAssignTarget(sale)}
               >
                 Table
@@ -275,11 +328,36 @@ export function OrderHistoryClient({
               size="sm"
               variant="outline"
               className="gap-1"
-              disabled={sale.status === 'VOIDED' || printingKitchenSaleId === sale.id}
+              disabled={saleClosed || printingKitchenSaleId === sale.id}
               onClick={() => void handleKitchenReprint(sale)}
             >
               <Printer className="h-3.5 w-3.5" />
               {printingKitchenSaleId === sale.id ? 'Printing…' : 'Kitchen'}
+            </Button>
+            <CallPickupButton
+              disabled={saleClosed}
+              busy={pickupCall.callingId === sale.id}
+              onClick={() =>
+                void pickupCall.callPickup(
+                  sale.id,
+                  sale.pickupNumber,
+                  sale.pickupNumber != null
+                    ? formatPickupNumber(sale.pickupNumber)
+                    : displayOrderNumber(sale.orderNumber, sale.id),
+                  sale.serviceType ?? (saleServiceLabel(sale) === 'takeout' ? 'takeout' : 'dine-in'),
+                )
+              }
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1 border-emerald-600 text-emerald-800 hover:bg-emerald-50"
+              disabled={saleClosed || servingSaleId === sale.id}
+              onClick={() => void handleMarkServed(sale)}
+            >
+              <HandPlatter className="h-3.5 w-3.5" />
+              {servingSaleId === sale.id ? 'Serving…' : 'Served'}
             </Button>
             <Button
               type="button"
@@ -437,6 +515,10 @@ export function OrderHistoryClient({
         </div>
       )}
 
+      {variant === "embedded" ? (
+        <VoiceEnableBar onEnable={pickupCall.enableSound} unlocking={pickupCall.unlocking} />
+      ) : null}
+
       <Card>
         <CardHeader>
           <CardTitle>Transactions</CardTitle>
@@ -451,7 +533,7 @@ export function OrderHistoryClient({
                     <TableHead className="w-[56px]">#</TableHead>
                     <TableHead>Order</TableHead>
                     <TableHead className="w-[110px]">Type</TableHead>
-                    <TableHead className="w-[260px] text-right">Actions</TableHead>
+                    <TableHead className="w-[380px] text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

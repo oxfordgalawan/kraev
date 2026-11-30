@@ -90,18 +90,24 @@ export async function getPaymentsForCustomer(storeId: string, customerId: string
 }
 
 export async function getPaymentsForDate(storeId: string, date: Date): Promise<Payment[]> {
+  return getPaymentsInRange(storeId, date, date);
+}
+
+export async function getPaymentsInRange(storeId: string, from: Date, to: Date): Promise<Payment[]> {
   if (!storeId) return [];
-  const start = startOfDay(date).toISOString();
-  const end = endOfDay(date).toISOString();
+  const start = startOfDay(from).toISOString();
+  const end = endOfDay(to).toISOString();
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('payments')
     .select('*')
+    .eq('store_id', storeId)
     .gte('payment_date', start)
-    .lte('payment_date', end)
-    .eq('store_id', storeId);
-  assertNoError(error, 'getPaymentsForDate');
-  return (data ?? []).map((row) => rowToPayment(row));
+    .lte('payment_date', end);
+  assertNoError(error, 'getPaymentsInRange');
+  return (data ?? [])
+    .map((row) => rowToPayment(row))
+    .sort((a, b) => b.paymentDate.getTime() - a.paymentDate.getTime());
 }
 
 export async function getPayments(storeId: string): Promise<Payment[]> {

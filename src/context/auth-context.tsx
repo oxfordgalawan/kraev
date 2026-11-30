@@ -6,9 +6,9 @@ import { usePathname, useRouter } from 'next/navigation';
 import type { User, Store, StoreInventory } from '@/lib/types';
 import { FullPageLoader } from '@/components/cake-loader';
 import { getStores } from '@/services/store-service';
-import { getStoreInventory } from '@/services/inventory-service';
 import { getSupabase } from '@/lib/supabase/client';
 import { rowToStoreInventory } from '@/lib/supabase/mappers';
+import { debounceCallback } from '@/lib/debounce';
 
 interface AuthContextType {
   user: User | null;
@@ -26,7 +26,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const [inventoryLoading, setInventoryLoading] = useState(false);
   const [stores, setStores] = useState<Store[]>([]);
   const [currentStore, _setCurrentStore] = useState<Store | null>(null);
   const [inventory, setInventory] = useState<StoreInventory[]>([]);
@@ -50,7 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [router, clearAuthAndStore]);
   
   const initializeAuth = useCallback(async () => {
-    setLoading(true);
+    setAuthReady(false);
     const storedUser = localStorage.getItem('kraev-pos-user');
     
     if (storedUser) {
@@ -85,16 +86,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       } catch (error) {
         console.error("Auth initialization failed:", error);
-        logout();
+        clearAuthAndStore();
+        router.replace('/login');
       }
+    } else {
+      clearAuthAndStore();
     }
-    setLoading(false);
-  }, [logout]);
+    setAuthReady(true);
+  }, [clearAuthAndStore, router]);
 
   useEffect(() => {
     if (!currentStore) {
       setInventory([]);
-      if (!user) setLoading(false);
+      return;
+    }
+
+    if (!user) {
+      _setCurrentStore(null);
+      setInventory([]);
       return;
     }
 
@@ -102,15 +111,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const storeId = currentStore.id;
 
     const refresh = async () => {
-      setLoading(true);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setInventoryLoading(true);
       const { data, error } = await supabase.from('store_inventory').select('*').eq('store_id', storeId);
       if (error) {
         console.error('Failed to load inventory:', error);
       } else {
         setInventory((data ?? []).map((row) => rowToStoreInventory(row)));
       }
-      setLoading(false);
+      setInventoryLoading(false);
     };
+
+    const debouncedRefresh = debounceCallback(() => {
+      void refresh();
+    }, 300);
 
     void refresh();
 
@@ -119,14 +133,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'store_inventory', filter: `store_id=eq.${storeId}` },
-        () => {
-          void refresh();
-        },
+        debouncedRefresh,
       )
       .subscribe();
 
+    const onVisibility = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       void supabase.removeChannel(channel);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [currentStore, user]);
 
@@ -140,11 +158,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isLogoutEvent = event.type === 'kraev-pos-logout';
       const isStorageEvent = event.type === 'storage' && (event as StorageEvent).key === 'kraev-pos-user';
       if (isLogoutEvent || isStorageEvent) {
-        initializeAuth();
+        void initializeAuth();
       }
     };
     
-    initializeAuth();
+    void initializeAuth();
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('kraev-pos-logout', handleStorageChange);
     return () => {
@@ -154,7 +172,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [initializeAuth]);
   
   useEffect(() => {
-    if (loading) return;
+    if (!authReady) return;
 
     if (user) {
       if (pathname === '/login') {
@@ -165,7 +183,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         router.replace('/login');
       }
     }
-  }, [user, loading, pathname, router]);
+  }, [user, authReady, pathname, router]);
+
+  const loading = !authReady || inventoryLoading;
 
   const value = { 
     user, 
@@ -178,13 +198,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     inventory,
   };
 
-  if (loading && !user && pathname !== '/login') {
-    return <FullPageLoader message="Initializing..." />;
-  }
-  
+  const showBootstrap = !authReady && pathname !== '/login';
+
   return (
     <AuthContext.Provider value={value}>
-      {children}
+      {showBootstrap ? <FullPageLoader message="Initializing..." /> : children}
     </AuthContext.Provider>
   );
 };

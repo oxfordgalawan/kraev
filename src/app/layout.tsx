@@ -40,7 +40,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#C41E3A",
-}
+  interactiveWidget: "resizes-content",
+};
 
 export default function RootLayout({
   children,

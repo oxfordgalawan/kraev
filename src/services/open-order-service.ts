@@ -6,6 +6,7 @@ import { rowToOpenOrder } from "@/lib/supabase/mappers";
 import type { CartItem, OpenOrder, SeniorDiscountDetails } from "@/lib/types";
 import { generateOrderNumber } from "@/lib/order-number";
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import { debounceCallback } from "@/lib/debounce";
 
 export type CreateOpenOrderInput = {
   storeId: string;
@@ -33,7 +34,9 @@ function newId(): string {
     : `open-${Date.now()}`;
 }
 
-export async function createOpenOrder(data: CreateOpenOrderInput): Promise<string> {
+export async function createOpenOrder(
+  data: CreateOpenOrderInput,
+): Promise<{ id: string; orderNumber: number }> {
   const supabase = getSupabase();
   const id = newId();
   const orderNumber = generateOrderNumber();
@@ -56,7 +59,7 @@ export async function createOpenOrder(data: CreateOpenOrderInput): Promise<strin
     created_at: new Date().toISOString(),
   });
   assertNoError(error, "createOpenOrder");
-  return id;
+  return { id, orderNumber };
 }
 
 export async function deleteOpenOrder(id: string): Promise<void> {
@@ -85,33 +88,61 @@ export async function updateOpenOrderAssignment(
   assertNoError(error, "updateOpenOrderAssignment");
 }
 
-async function fetchOpenOrders(storeId: string): Promise<OpenOrder[]> {
+export async function fetchOpenOrdersForStores(storeIds: string[]): Promise<OpenOrder[]> {
+  const unique = [...new Set(storeIds.filter(Boolean))];
+  if (!unique.length) return [];
   const supabase = getSupabase();
-  const { data, error } = await supabase.from("open_orders").select("*").eq("store_id", storeId);
-  assertNoError(error, "fetchOpenOrders");
+  const { data, error } = await supabase.from("open_orders").select("*").in("store_id", unique);
+  assertNoError(error, "fetchOpenOrdersForStores");
   const list = (data ?? []).map((row) => rowToOpenOrder(row));
   list.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   return list;
 }
 
-export function subscribeOpenOrders(storeId: string, onUpdate: (orders: OpenOrder[]) => void): () => void {
+export const OPEN_ORDERS_REFRESH_EVENT = "kraev-open-orders-refresh";
+
+function refetch(storeIds: string[], onUpdate: (orders: OpenOrder[]) => void): void {
+  void fetchOpenOrdersForStores(storeIds)
+    .then(onUpdate)
+    .catch((err) => console.error("fetchOpenOrdersForStores", err));
+}
+
+export function subscribeOpenOrders(
+  storeIds: string[],
+  onUpdate: (orders: OpenOrder[]) => void,
+): () => void {
   const supabase = getSupabase();
-  let channel: RealtimeChannel | null = null;
+  const unique = [...new Set(storeIds.filter(Boolean))].sort();
+  const key = unique.join(",");
 
-  void fetchOpenOrders(storeId).then(onUpdate);
+  refetch(storeIds, onUpdate);
 
-  channel = supabase
-    .channel(`open_orders:${storeId}`)
-    .on(
+  const debouncedRefetch = debounceCallback(() => refetch(storeIds, onUpdate), 350);
+
+  const channel: RealtimeChannel = supabase.channel(`open_orders:${key}`);
+  for (const storeId of unique) {
+    channel.on(
       "postgres_changes",
-      { event: "*", schema: "public", table: "open_orders", filter: `store_id=eq.${storeId}` },
-      () => {
-        void fetchOpenOrders(storeId).then(onUpdate);
+      {
+        event: "*",
+        schema: "public",
+        table: "open_orders",
+        filter: `store_id=eq.${storeId}`,
       },
-    )
-    .subscribe();
+      debouncedRefetch,
+    );
+  }
+  channel.subscribe();
+
+  const onRefresh = debouncedRefetch;
+  if (typeof window !== "undefined") {
+    window.addEventListener(OPEN_ORDERS_REFRESH_EVENT, onRefresh);
+  }
 
   return () => {
-    if (channel) void supabase.removeChannel(channel);
+    void supabase.removeChannel(channel);
+    if (typeof window !== "undefined") {
+      window.removeEventListener(OPEN_ORDERS_REFRESH_EVENT, onRefresh);
+    }
   };
 }

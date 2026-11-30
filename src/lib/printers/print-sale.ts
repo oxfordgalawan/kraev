@@ -1,22 +1,103 @@
 import type { Sale, StorePrinterSettings } from "@/lib/types";
+import { resolvePaperWidthMm } from "@/lib/types";
 import { buildCashierReceiptHtml, buildKitchenTicketHtml } from "./templates";
 import { deviceForSlot, type PrinterSlot } from "./types";
 import { printHtmlKiosk } from "./drivers/kiosk";
-import { printUsb } from "./drivers/usb";
-import { printBluetooth } from "./drivers/bluetooth";
-import { printIp } from "./drivers/ip";
+import { printUsb, printUsbRaw } from "./drivers/usb";
+import { printIp, printIpRaw } from "./drivers/ip";
+import {
+  printEscPos,
+  printerTargetFromConfig,
+  waitIfBluetoothConnecting,
+} from "./bluetooth-escpos";
+import {
+  buildCashDrawerKickEscPos,
+  buildKitchenEscPos,
+  buildReceiptEscPos,
+  buildTestEscPos,
+} from "./escpos-sale";
+import { getReceiptLogoRasterEscPos } from "./escpos-raster-logo";
 import { formatPickupNumber } from "@/lib/pickup-number";
 import { saleServiceLabel } from "@/lib/order-service-label";
+import { charsPerLine, ruleLine } from "@/lib/printers/paper-layout";
+import { RECEIPT_DISCLAIMER, RECEIPT_THANK_YOU } from "@/lib/printers/receipt-branding";
+import { receiptTotalsLines } from "@/lib/printers/receipt-layout";
+import { kitchenRemarksText } from "@/lib/printers/kitchen-remarks";
+import { upsertKitchenQueueFromSale } from "@/services/kitchen-queue-service";
 
-function saleToPlainText(sale: Sale, kind: "kitchen" | "receipt"): string {
+export type PrintKitchenOptions = {
+  skipQueue?: boolean;
+  cashierName?: string | null;
+};
+
+export class BluetoothPrintFailure extends Error {
+  readonly slot: PrinterSlot;
+  readonly bluetooth: boolean;
+
+  constructor(message: string, slot: PrinterSlot) {
+    super(message);
+    this.name = "BluetoothPrintFailure";
+    this.slot = slot;
+    this.bluetooth = true;
+  }
+}
+
+function saleToPlainText(sale: Sale, kind: "kitchen" | "receipt", settings?: StorePrinterSettings): string {
+  const paper = resolvePaperWidthMm(settings);
+  const HR = ruleLine(paper).trim();
   const pickup = formatPickupNumber(sale.pickupNumber);
   const service = saleServiceLabel(sale) === "dine-in" ? "DINE IN" : "TAKEOUT";
-  const header = kind === "kitchen" ? "KITCHEN" : "RECEIPT";
+  if (kind === "kitchen") {
+    const lines = sale.items.map(
+      (i) => `${i.quantity}x ${i.name}  ${(i.price * i.quantity).toFixed(2)}`,
+    );
+    const remarks = kitchenRemarksText(sale);
+    const out = ["KITCHEN", `#${pickup}`, service, HR, ...lines];
+    if (remarks) out.push(HR, "REMARKS:", remarks);
+    out.push(HR, `TOTAL: ${sale.total.toFixed(2)}`);
+    return out.join("\n");
+  }
   const lines = sale.items.map(
     (i) => `${i.quantity}x ${i.name}  ${(i.price * i.quantity).toFixed(2)}`,
   );
-  const total = `TOTAL: ${sale.total.toFixed(2)}`;
-  return [header, `#${pickup}`, service, ...lines, total].join("\n");
+  const totals = receiptTotalsLines(sale, paper);
+  return [
+    "KRAEV",
+    "CASHIER COPY",
+    `#${pickup}`,
+    service,
+    sale.paymentMethod,
+    HR,
+    ...lines,
+    HR,
+    ...totals,
+    "",
+    RECEIPT_THANK_YOU,
+    RECEIPT_DISCLAIMER,
+  ].join("\n");
+}
+
+function toTarget(device: Parameters<typeof printerTargetFromConfig>[0]) {
+  return printerTargetFromConfig(device);
+}
+
+async function printBluetoothSlot(
+  device: NonNullable<ReturnType<typeof deviceForSlot>>,
+  sale: Sale,
+  kind: "kitchen" | "receipt",
+  slot: PrinterSlot,
+  settings?: StorePrinterSettings,
+): Promise<void> {
+  const paper = resolvePaperWidthMm(settings);
+  await waitIfBluetoothConnecting(toTarget(device));
+  const logoRaster =
+    kind === "receipt" ? await getReceiptLogoRasterEscPos(paper).catch(() => null) : null;
+  const bytes =
+    kind === "kitchen"
+      ? buildKitchenEscPos(sale, paper)
+      : buildReceiptEscPos(sale, paper, logoRaster ?? undefined);
+  const result = await printEscPos(toTarget(device), bytes);
+  if (!result.ok) throw new BluetoothPrintFailure(result.error, slot);
 }
 
 async function printToSlot(
@@ -26,39 +107,70 @@ async function printToSlot(
   kind: "kitchen" | "receipt",
 ): Promise<void> {
   const device = deviceForSlot(settings, slot);
-  const html = kind === "kitchen" ? buildKitchenTicketHtml(sale) : buildCashierReceiptHtml(sale);
-  const plain = saleToPlainText(sale, kind);
+  const paper = resolvePaperWidthMm(settings);
+  const html =
+    kind === "kitchen" ? buildKitchenTicketHtml(sale, paper) : buildCashierReceiptHtml(sale, paper);
+  const plain = saleToPlainText(sale, kind, settings);
   const title = kind === "kitchen" ? "Kitchen" : "Receipt";
 
   if (!device?.enabled) {
-    await printHtmlKiosk(html, title);
+    if (settings?.kioskPrinting) {
+      await printHtmlKiosk(html, title);
+    }
     return;
   }
 
-  try {
-    switch (device.connection) {
-      case "usb":
-        await printUsb(device, plain);
-        break;
-      case "bluetooth":
-        await printBluetooth(device, plain);
-        break;
-      case "ip":
-        await printIp(device, plain);
-        break;
-      default:
+  switch (device.connection) {
+    case "bluetooth":
+      await printBluetoothSlot(device, sale, kind, slot, settings);
+      break;
+    case "usb":
+      await printUsb(device, plain);
+      break;
+    case "ip":
+      await printIp(device, plain);
+      break;
+    default:
+      if (settings?.kioskPrinting) {
         await printHtmlKiosk(html, title);
-    }
-  } catch {
-    await printHtmlKiosk(html, title);
+      }
   }
 }
 
 export async function printKitchenCopy(
   sale: Sale,
   settings?: StorePrinterSettings,
+  options?: PrintKitchenOptions,
 ): Promise<void> {
+  if (!options?.skipQueue) {
+    await upsertKitchenQueueFromSale(sale, options?.cashierName);
+  }
   await printToSlot(settings, "kitchen", sale, "kitchen");
+}
+
+async function kickCashDrawerIfEnabled(settings?: StorePrinterSettings): Promise<void> {
+  if (!settings?.kickDrawerAfterCashierPrint) return;
+  const device = deviceForSlot(settings, "cashier");
+  if (!device?.enabled) return;
+
+  const bytes = buildCashDrawerKickEscPos();
+
+  switch (device.connection) {
+    case "bluetooth": {
+      await waitIfBluetoothConnecting(toTarget(device));
+      const result = await printEscPos(toTarget(device), bytes);
+      if (!result.ok) throw new BluetoothPrintFailure(result.error, "cashier");
+      break;
+    }
+    case "usb":
+      await printUsbRaw(device, bytes);
+      break;
+    case "ip":
+      await printIpRaw(device, bytes);
+      break;
+    default:
+      break;
+  }
 }
 
 export async function printCashierReceipt(
@@ -66,6 +178,7 @@ export async function printCashierReceipt(
   settings?: StorePrinterSettings,
 ): Promise<void> {
   await printToSlot(settings, "cashier", sale, "receipt");
+  await kickCashDrawerIfEnabled(settings);
 }
 
 export async function printTestPage(
@@ -73,26 +186,46 @@ export async function printTestPage(
   settings: StorePrinterSettings,
 ): Promise<void> {
   const device = deviceForSlot(settings, slot);
+  const paper = resolvePaperWidthMm(settings);
   const label = slot === "cashier" ? "Cashier" : "Kitchen";
-  const html = `<!DOCTYPE html><html><body style="font-family:monospace;padding:12px"><h2>${label} test</h2><p>Printer OK</p></body></html>`;
-  const plain = `${label.toUpperCase()} TEST\nPrinter OK`;
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+    @page { size: ${paper}mm auto; margin: 4mm; }
+    body { font-family:monospace;padding:12px;max-width:${charsPerLine(paper) * 7}px}
+  </style></head><body><h2>${label} test</h2><p>${paper}mm · Printer OK</p></body></html>`;
+  const plain = `${label.toUpperCase()} TEST\n${paper}mm · Printer OK`;
 
   if (!device?.enabled) {
-    await printHtmlKiosk(html, `${label} test`);
+    if (settings.kioskPrinting) {
+      await printHtmlKiosk(html, `${label} test`);
+    }
     return;
   }
 
   switch (device.connection) {
+    case "bluetooth": {
+      await waitIfBluetoothConnecting(toTarget(device));
+      const logoRaster =
+        slot === "cashier" ? await getReceiptLogoRasterEscPos(paper).catch(() => null) : null;
+      const result = await printEscPos(
+        toTarget(device),
+        buildTestEscPos(label, paper, logoRaster ?? undefined),
+      );
+      if (!result.ok) throw new BluetoothPrintFailure(result.error, slot);
+      break;
+    }
     case "usb":
       await printUsb(device, plain);
-      break;
-    case "bluetooth":
-      await printBluetooth(device, plain);
       break;
     case "ip":
       await printIp(device, plain);
       break;
     default:
-      await printHtmlKiosk(html, `${label} test`);
+      if (settings.kioskPrinting) {
+        await printHtmlKiosk(html, `${label} test`);
+      }
   }
+}
+
+export function isBluetoothPrintFailure(e: unknown): e is BluetoothPrintFailure {
+  return e instanceof BluetoothPrintFailure;
 }

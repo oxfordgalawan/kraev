@@ -27,6 +27,7 @@ import { SeniorDiscountDialog } from "./senior-discount-dialog";
 import { CakeLoader } from "./cake-loader";
 import { POS_FEATURE_TABLES } from "@/lib/pos-features";
 import type { TransactionDetails } from "./checkout-dialog";
+import { PosOpenOrdersAccess } from "@/components/pos-open-orders-sheet";
 
 const CheckoutDialog = lazy(() => import('./checkout-dialog').then((mod) => ({ default: mod.CheckoutDialog })));
 const PaymentSuccessDialog = lazy(() => import('./payment-success-dialog').then(mod => ({ default: mod.PaymentSuccessDialog })));
@@ -166,6 +167,13 @@ export function CartDisplay() {
     setShowSuccessDialog(true);
   };
   
+  const handleHeldOrderCreated = () => {
+    setIsCheckoutOpen(false);
+    clearCart();
+    setDiscountInput("");
+    setServiceMode(null);
+  };
+
   const handleSuccessDialogClose = () => {
     // If the transaction was on credit, refresh user data to show updated balance.
     if (transactionDetails?.paymentMethod === 'On Credit') {
@@ -196,19 +204,24 @@ export function CartDisplay() {
   return (
     <>
     <div className="flex flex-col h-full min-h-0">
-      <CardHeader className="space-y-3 border-b border-border/60 pb-4 shrink-0 bg-card/50">
-        <div className="space-y-1">
-          <CardTitle className="text-2xl font-headline tracking-tight">Current order</CardTitle>
-          {!POS_FEATURE_TABLES ? (
-            <p className="text-xs text-muted-foreground">Pay when you order — dine-in or takeout.</p>
+      <CardHeader className="gap-3 border-b border-border/60 p-4 pb-4 sm:p-6 shrink-0 bg-card/50">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <CardTitle className="text-xl font-headline tracking-tight sm:text-2xl">Current order</CardTitle>
+            {!POS_FEATURE_TABLES ? (
+              <p className="text-xs text-muted-foreground">Pay when you order — dine-in or takeout.</p>
+            ) : null}
+          </div>
+          {currentStore ? (
+            <PosOpenOrdersAccess className="shrink-0" />
           ) : null}
         </div>
-        <div className="flex gap-2">
+        <div className="grid w-full grid-cols-2 gap-2">
           <Button
             type="button"
             size="sm"
             variant={serviceMode === "dine-in" ? "default" : "outline"}
-            className={cn("flex-1", serviceMode !== "dine-in" && "text-muted-foreground")}
+            className={cn("w-full min-w-0", serviceMode !== "dine-in" && "text-muted-foreground")}
             onClick={() => setServiceMode(serviceMode === "dine-in" ? null : "dine-in")}
           >
             Dine-in
@@ -217,7 +230,7 @@ export function CartDisplay() {
             type="button"
             size="sm"
             variant={serviceMode === "takeout" ? "default" : "outline"}
-            className={cn("flex-1", serviceMode !== "takeout" && "text-muted-foreground")}
+            className={cn("w-full min-w-0", serviceMode !== "takeout" && "text-muted-foreground")}
             onClick={() => setServiceMode(serviceMode === "takeout" ? null : "takeout")}
           >
             Takeout
@@ -418,6 +431,7 @@ export function CartDisplay() {
           subtotal={subtotal}
           onCharge={handleCharge}
           onTransactionComplete={handleTransactionComplete}
+          onHeldOrderCreated={handleHeldOrderCreated}
           isCharging={isCharging}
           serviceType={serviceMode}
         />

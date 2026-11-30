@@ -98,7 +98,7 @@ export function LoginForm() {
                         <FormItem>
                         <FormLabel>Username</FormLabel>
                         <FormControl>
-                            <Input placeholder="Enter your username" {...field} autoComplete="off" />
+                            <Input placeholder="Enter your username" {...field} autoComplete="off" className="scroll-mt-24" />
                         </FormControl>
                         <FormMessage />
                         </FormItem>
@@ -111,7 +111,7 @@ export function LoginForm() {
                         <FormItem>
                         <FormLabel>Password</FormLabel>
                         <FormControl>
-                            <Input type="password" placeholder="Enter your password" {...field} autoComplete="new-password" />
+                            <Input type="password" placeholder="Enter your password" {...field} autoComplete="new-password" className="scroll-mt-24" />
                         </FormControl>
                         <FormMessage />
                         </FormItem>

@@ -23,6 +23,7 @@ import {
   getRegularCustomers,
   resetStoreCustomerCreditBalances,
 } from './customer-service';
+import { removeKitchenQueueForSale } from './kitchen-queue-service';
 
 /** Payload for creating a sale; omits fields computed inside the transaction. */
 export type RecordSalePayload = Omit<
@@ -129,10 +130,13 @@ export async function getSales(storeId: string): Promise<Sale[]> {
 }
 
 export async function getSalesForToday(storeId: string): Promise<Sale[]> {
+  return getSalesInRange(storeId, new Date(), new Date());
+}
+
+export async function getSalesInRange(storeId: string, from: Date, to: Date): Promise<Sale[]> {
   if (!storeId) return [];
-  const today = new Date();
-  const start = startOfDay(today).toISOString();
-  const end = endOfDay(today).toISOString();
+  const start = startOfDay(from).toISOString();
+  const end = endOfDay(to).toISOString();
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from('sales')
@@ -140,7 +144,7 @@ export async function getSalesForToday(storeId: string): Promise<Sale[]> {
     .eq('store_id', storeId)
     .gte('created_at', start)
     .lte('created_at', end);
-  assertNoError(error, 'getSalesForToday');
+  assertNoError(error, 'getSalesInRange');
   return (data ?? [])
     .map((row) => rowToSale(row))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -304,4 +308,26 @@ export async function voidSale(saleId: string, voidedByUserId: string): Promise<
     })
     .eq('id', saleId);
   assertNoError(voidErr, 'voidSale');
+}
+
+export async function markSaleServed(saleId: string, servedByUserId: string): Promise<void> {
+  const supabase = getSupabase();
+  const { data: saleRow, error: fetchErr } = await supabase
+    .from('sales')
+    .select('id, status, served_at')
+    .eq('id', saleId)
+    .maybeSingle();
+  assertNoError(fetchErr, 'markSaleServed');
+  if (!saleRow) throw new Error('Sale not found.');
+  if (saleRow.status === 'VOIDED') throw new Error('Cannot mark a voided sale as served.');
+  if (saleRow.served_at) throw new Error('Sale has already been marked as served.');
+
+  const servedAt = new Date().toISOString();
+  const { error: updateErr } = await supabase
+    .from('sales')
+    .update({ served_at: servedAt, served_by: servedByUserId })
+    .eq('id', saleId);
+  assertNoError(updateErr, 'markSaleServed');
+
+  await removeKitchenQueueForSale(saleId);
 }

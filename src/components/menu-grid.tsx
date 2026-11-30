@@ -23,6 +23,8 @@ import {
   readPosMenuSessionCache,
   writePosMenuSessionCache,
 } from '@/lib/pos-menu-session-cache';
+import { comparePosMenuDisplayOrder } from '@/lib/pos-menu-order';
+import { PosBluetoothPrinterStatus } from '@/components/pos-bluetooth-printer-status';
 
 function pickInitialCategory(fetchedCategories: Category[]): string {
   const preferred = ['rice meals', 'burgers', 'chicken', 'cookies', 'bread rolls', 'sides', 'drinks'];
@@ -126,7 +128,7 @@ export function MenuGrid() {
       );
     }
 
-    return items;
+    return [...items].sort((a, b) => comparePosMenuDisplayOrder(a.name, b.name));
   }, [baseProducts, activeCategory, searchQuery]);
 
 
@@ -307,13 +309,21 @@ export function MenuGrid() {
   return (
     <>
       <div className="space-y-6">
-        <div className="flex flex-wrap justify-between items-start gap-4">
-          <div className="space-y-1">
-            <h2 className="text-3xl font-bold font-headline tracking-tight text-foreground">Point of Sale</h2>
-            <p className="text-muted-foreground text-sm sm:text-base">Select items to add to the current order</p>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="space-y-1">
+              <h2 className="text-3xl font-bold font-headline tracking-tight text-foreground">Point of Sale</h2>
+              <p className="text-muted-foreground text-sm sm:text-base">
+                Select items to add to the current order
+              </p>
+            </div>
+            <PosBluetoothPrinterStatus />
           </div>
-          <Badge variant="secondary" className="text-sm font-medium border border-border/60 shadow-sm">
-              {filteredItems.length} {filteredItems.length === 1 ? 'product' : 'products'} available
+          <Badge
+            variant="secondary"
+            className="shrink-0 text-sm font-medium border border-border/60 shadow-sm"
+          >
+            {filteredItems.length} {filteredItems.length === 1 ? 'product' : 'products'} available
           </Badge>
         </div>
 

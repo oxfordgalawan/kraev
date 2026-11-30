@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Landmark,
   ShoppingBag,
+  ListChecks,
   Package,
   BarChart3,
   MoreHorizontal,
@@ -55,6 +56,14 @@ export function PosBottomNav() {
       allowed: canAccessPosRoute(user.permissions, "orders"),
     },
     {
+      id: "queue",
+      href: "/pos/queue",
+      label: "Queue",
+      icon: ListChecks,
+      match: (p) => p.startsWith("/pos/queue"),
+      allowed: true,
+    },
+    {
       id: "inventory",
       href: "/inventory/inventory-items",
       label: "Inventory",
@@ -87,10 +96,10 @@ export function PosBottomNav() {
 
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-[backdrop-filter]:bg-background/90 lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-[backdrop-filter]:bg-background/90 min-[1400px]:hidden"
       aria-label="Primary"
     >
-      <ul className="mx-auto flex h-16 max-w-lg items-stretch justify-around px-1">
+      <ul className="mx-auto flex h-16 max-w-xl items-stretch justify-around px-0.5 sm:max-w-2xl">
         {visible.map((tab) => {
           const Icon = tab.icon;
           const isActive =

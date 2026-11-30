@@ -121,6 +121,31 @@ export async function detectUsbPrinters(): Promise<UsbPrinterInfo[]> {
   return listAuthorizedUsbPrinters();
 }
 
+export async function printUsbRaw(
+  config: PrinterDeviceConfig,
+  data: Uint8Array,
+): Promise<void> {
+  if (!isWebUsbSupported()) {
+    throw new Error("WebUSB is not supported in this browser.");
+  }
+  if (config.usbVendorId == null || config.usbProductId == null) {
+    throw new Error("No USB printer selected. Open Settings → Printers.");
+  }
+  const devices = await navigator.usb!.getDevices();
+  const device = devices.find((d) => configMatchesUsbDevice(config, d));
+  if (!device) {
+    throw new Error("USB printer not connected. Detect printers and select it again.");
+  }
+  await device.open();
+  if (device.configuration === null) await device.selectConfiguration(1);
+  const iface = device.configuration!.interfaces[0];
+  await device.claimInterface(iface.interfaceNumber);
+  const outEndpoint = iface.alternate.endpoints.find((e) => e.direction === "out");
+  if (!outEndpoint) throw new Error("No USB OUT endpoint on this printer.");
+  await device.transferOut(outEndpoint.endpointNumber, data);
+  await device.close();
+}
+
 export async function printUsb(
   config: PrinterDeviceConfig,
   plainText: string,

@@ -9,6 +9,8 @@ import type {
   InventoryItem,
   InventoryLog,
   MenuItem,
+  KitchenQueueEntry,
+  KitchenQueueItemLine,
   OpenOrder,
   Payment,
   RegularCustomer,
@@ -29,14 +31,15 @@ export function rowToStore(row: Record<string, unknown>): Store {
   };
 }
 
+/** Only fields present on `data` are written — avoids wiping jsonb on partial updates. */
 export function storeToRow(data: Partial<Store> & { id?: string }): Record<string, unknown> {
-  return {
-    ...(data.id ? { id: data.id } : {}),
-    name: data.name,
-    location: data.location ?? null,
-    floor_plan_tables: data.floorPlanTables ?? [],
-    printer_settings: data.printerSettings ?? null,
-  };
+  const row: Record<string, unknown> = {};
+  if (data.id) row.id = data.id;
+  if (data.name !== undefined) row.name = data.name;
+  if (data.location !== undefined) row.location = data.location ?? null;
+  if (data.floorPlanTables !== undefined) row.floor_plan_tables = data.floorPlanTables;
+  if (data.printerSettings !== undefined) row.printer_settings = data.printerSettings;
+  return row;
 }
 
 export function rowToUser(row: Record<string, unknown>): User {
@@ -173,6 +176,8 @@ export function rowToSale(row: Record<string, unknown>): Sale {
     status: (row.status as Sale['status']) || 'COMPLETED',
     voidedAt: row.voided_at ? toDate(row.voided_at) : null,
     voidedBy: row.voided_by as string | null,
+    servedAt: row.served_at ? toDate(row.served_at) : null,
+    servedBy: row.served_by as string | null,
     tableId: row.table_id as string | null,
     tableLabel: row.table_label as string | null,
     serviceType:
@@ -194,6 +199,41 @@ export function rowToPayment(row: Record<string, unknown>): Payment {
     paymentDate: toDate(row.payment_date),
     notes: row.notes != null ? String(row.notes) : undefined,
     saleId: row.sale_id != null ? String(row.sale_id) : undefined,
+  };
+}
+
+function parseKitchenQueueItems(raw: unknown): KitchenQueueItemLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((line, idx) => {
+    const r = line as Record<string, unknown>;
+    return {
+      lineId: String(r.lineId ?? r.line_id ?? `line-${idx}`),
+      name: String(r.name ?? ''),
+      quantity: Number(r.quantity ?? 1),
+      configuration: (r.configuration as KitchenQueueItemLine['configuration']) ?? null,
+      prepared: Boolean(r.prepared),
+    };
+  });
+}
+
+export function rowToKitchenQueueEntry(row: Record<string, unknown>): KitchenQueueEntry {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    openOrderId: row.open_order_id as string | null,
+    saleId: row.sale_id as string | null,
+    orderNumber: typeof row.order_number === 'number' ? row.order_number : null,
+    pickupNumber: typeof row.pickup_number === 'number' ? row.pickup_number : null,
+    serviceType:
+      row.service_type === 'dine-in' || row.service_type === 'takeout'
+        ? row.service_type
+        : null,
+    cashierName: row.cashier_name as string | null,
+    items: parseKitchenQueueItems(row.items),
+    note: row.note as string | null,
+    status: row.status === 'ready' ? 'ready' : 'pending',
+    queuedAt: toDate(row.queued_at),
+    readyAt: row.ready_at ? toDate(row.ready_at) : null,
   };
 }
 

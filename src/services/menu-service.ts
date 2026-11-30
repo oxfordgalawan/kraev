@@ -14,6 +14,7 @@ import type {
   AddProductData,
   InventoryConsumption,
 } from '@/lib/types';
+import { comparePosMenuDisplayOrder } from '@/lib/pos-menu-order';
 
 const PLAUSIBLE_BLUR_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN8/+F9PQAI8wNPvd7POQAAAABJRU5ErkJggg==';
@@ -32,13 +33,39 @@ function imageUrlForPath(imagePath?: string | null): string {
   return imagePath ? productImagePublicUrl(imagePath) : PLACEHOLDER_IMAGE;
 }
 
+/** Decode percent-escapes in `public/` paths so DB stores `/Chicken Sisig.png`, not `%20`. */
+function decodePublicImagePath(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('/')) return trimmed;
+  try {
+    return decodeURI(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+/** Single encode for browser/Next image `src` (never double-encode). */
+function encodePublicImagePath(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed || !trimmed.startsWith('/')) return trimmed;
+  return encodeURI(decodePublicImagePath(trimmed));
+}
+
+/** Value to persist in `image_url` for local static files. */
+function imageUrlForDatabase(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.startsWith('/')) return decodePublicImagePath(trimmed);
+  return trimmed;
+}
+
 /** Supabase storage path, or a direct `image_url` (e.g. `/Barkadahan.png` in `public/`). */
 function resolveMenuImageUrl(row: Record<string, unknown>): string {
   const imagePath = row.image_path as string | undefined;
   if (imagePath) return imageUrlForPath(imagePath);
   const direct = String(row.image_url ?? '').trim();
   if (direct) {
-    return direct.startsWith('/') ? encodeURI(direct) : direct;
+    return direct.startsWith('/') ? encodePublicImagePath(direct) : direct;
   }
   return PLACEHOLDER_IMAGE;
 }
@@ -241,7 +268,7 @@ export async function getMenuItemsAsBaseProducts(storeId?: string): Promise<Base
     : standaloneProducts;
 
   const allProducts = [...complexProducts, ...filteredStandaloneProducts];
-  allProducts.sort((a, b) => a.name.localeCompare(b.name));
+  allProducts.sort((a, b) => comparePosMenuDisplayOrder(a.name, b.name));
   return allProducts;
 }
 
@@ -272,7 +299,7 @@ export async function addProduct(productData: AddProductData): Promise<BaseProdu
         inventoryConsumption: variant.inventoryConsumption ?? [],
         configurableOptions: variant.configurableOptions,
         imagePath: imageInfo?.imagePath,
-        imageUrl: imageInfo?.imageUrl ?? PLACEHOLDER_IMAGE,
+        imageUrl: imageUrlForDatabase(imageInfo?.imageUrl ?? PLACEHOLDER_IMAGE),
       }),
       base_product_id: null,
       variant_name: null,
@@ -303,7 +330,7 @@ export async function addProduct(productData: AddProductData): Promise<BaseProdu
     ai_hint: aiHint,
     available_in_store_ids: productData.availableInStoreIds ?? [],
     image_path: imageInfo?.imagePath ?? null,
-    image_url: imageInfo?.imageUrl ?? '',
+    image_url: imageUrlForDatabase(imageInfo?.imageUrl ?? ''),
   };
   const { error: bpErr } = await supabase.from('base_products').insert(baseRow);
   assertNoError(bpErr, 'addProduct base_product');
@@ -359,20 +386,20 @@ export async function updateProduct(productId: string, productData: AddProductDa
   const wasComplexProduct = Boolean(baseProductRow);
 
   let imageInfo: { imageUrl: string; imagePath?: string } | undefined;
-  let oldImagePath: string | undefined;
+  let existingImageRow: Record<string, unknown> | undefined;
 
   if (productData.image) {
     imageInfo = await uploadImage(productData.image, productData.name);
   } else if (wasComplexProduct) {
-    oldImagePath = baseProductRow?.image_path as string | undefined;
+    existingImageRow = (baseProductRow as Record<string, unknown> | null) ?? undefined;
   } else {
     const { data: oldMenuRow, error: miErr } = await supabase
       .from('menu_items')
-      .select('image_path')
+      .select('image_path, image_url')
       .eq('id', productId)
       .maybeSingle();
     assertNoError(miErr, 'updateProduct get menu_item');
-    oldImagePath = oldMenuRow?.image_path as string | undefined;
+    existingImageRow = (oldMenuRow as Record<string, unknown> | null) ?? undefined;
   }
 
   if (wasComplexProduct) {
@@ -397,8 +424,9 @@ export async function updateProduct(productId: string, productData: AddProductDa
     }
 
     const variant = productData.variants[0];
-    const imagePath = imageInfo?.imagePath ?? oldImagePath;
-    const imageUrl = imagePath ? productImagePublicUrl(imagePath) : PLACEHOLDER_IMAGE;
+    const imagePath =
+      imageInfo?.imagePath ?? (existingImageRow?.image_path as string | undefined);
+    const imageUrlDisplay = imageInfo?.imageUrl ?? resolveMenuImageUrl(existingImageRow ?? {});
 
     const row = {
       ...menuItemToRow({
@@ -411,7 +439,7 @@ export async function updateProduct(productId: string, productData: AddProductDa
         inventoryConsumption: variant.inventoryConsumption ?? [],
         configurableOptions: variant.configurableOptions,
         imagePath,
-        imageUrl,
+        imageUrl: imageUrlForDatabase(imageUrlDisplay),
       }),
       base_product_id: null,
       variant_name: null,
@@ -434,7 +462,9 @@ export async function updateProduct(productId: string, productData: AddProductDa
       name: productData.name,
       category: productData.category,
       variants: [{ ...variant, id: productId }],
-      imageUrl: imageInfo?.imageUrl ?? imageUrlForPath(currentImagePath),
+      imageUrl:
+        imageInfo?.imageUrl ??
+        resolveMenuImageUrl((currentRow as Record<string, unknown>) ?? {}),
       imagePath: imageInfo?.imagePath ?? currentImagePath,
       aiHint: (currentRow?.ai_hint as string) ?? productAiHint(productData.name, productData.category),
       availableInStoreIds: (currentRow?.available_in_store_ids as string[]) ?? productData.availableInStoreIds,
@@ -454,15 +484,16 @@ export async function updateProduct(productId: string, productData: AddProductDa
     }
   }
 
-  const bpImagePath = imageInfo?.imagePath ?? oldImagePath;
-  const bpImageUrl = bpImagePath ? productImagePublicUrl(bpImagePath) : '';
+  const bpImagePath =
+    imageInfo?.imagePath ?? (existingImageRow?.image_path as string | undefined);
+  const bpImageUrlDisplay = imageInfo?.imageUrl ?? resolveMenuImageUrl(existingImageRow ?? {});
   const bpRow = {
     id: productId,
     name: productData.name,
     category: productData.category,
     available_in_store_ids: productData.availableInStoreIds ?? [],
     image_path: bpImagePath ?? null,
-    image_url: bpImageUrl,
+    image_url: imageUrlForDatabase(bpImageUrlDisplay),
     ai_hint: productAiHint(productData.name, productData.category),
   };
   const { error: bpUpsertErr } = await supabase.from('base_products').upsert(bpRow);
@@ -523,7 +554,9 @@ export async function updateProduct(productId: string, productData: AddProductDa
     name: productData.name,
     category: productData.category,
     variants: finalVariants,
-    imageUrl: imageInfo?.imageUrl ?? imageUrlForPath(currentImagePath),
+    imageUrl:
+      imageInfo?.imageUrl ??
+      resolveMenuImageUrl((currentBp as Record<string, unknown>) ?? {}),
     imagePath: imageInfo?.imagePath ?? currentImagePath,
     aiHint: (currentBp?.ai_hint as string) ?? productAiHint(productData.name, productData.category),
     availableInStoreIds: (currentBp?.available_in_store_ids as string[]) ?? productData.availableInStoreIds,

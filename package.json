@@ -8,7 +8,10 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "seed:supabase": "npx tsx scripts/seed-supabase.ts"
+    "seed:supabase": "npx tsx scripts/seed-supabase.ts",
+    "copy:piper": "node scripts/copy-piper-assets.mjs",
+    "download:piper-voices": "node scripts/download-piper-voice.mjs",
+    "postinstall": "node scripts/copy-piper-assets.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -50,6 +53,7 @@
     "lucide-react": "^0.475.0",
     "next": "15.3.8",
     "patch-package": "^8.0.0",
+    "piper-tts-web": "^1.1.2",
     "react": "^18.3.1",
     "react-big-calendar": "^1.12.2",
     "react-day-picker": "^8.10.1",

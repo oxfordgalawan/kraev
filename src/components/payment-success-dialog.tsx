@@ -15,8 +15,11 @@ import { CheckCircle2, Delete, UserCheck } from "lucide-react";
 import type { Sale } from "@/lib/types";
 import { updateSalePickupNumber } from "@/services/sales-service";
 import { getStorePrinterSettings } from "@/services/printer-settings-service";
-import { printKitchenCopy, printCashierReceipt } from "@/lib/printers/print-sale";
+import { isBluetoothPrintFailure, printKitchenCopy, printCashierReceipt } from "@/lib/printers/print-sale";
+import { useBluetoothPrinterSession } from "@/context/bluetooth-printer-session-context";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/context/auth-context";
+import { upsertKitchenQueueFromSale } from "@/services/kitchen-queue-service";
 import { cn } from "@/lib/utils";
 
 interface PaymentSuccessDialogProps {
@@ -72,14 +75,19 @@ function KeypadButton({
 
 export function PaymentSuccessDialog({ isOpen, onClose, details }: PaymentSuccessDialogProps) {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const btSession = useBluetoothPrinterSession();
   const [pickupInput, setPickupInput] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setPickupInput("");
+      void upsertKitchenQueueFromSale(details.sale, user?.fullName ?? null).catch((e) =>
+        console.warn("Kitchen queue upsert failed:", e),
+      );
     }
-  }, [isOpen, details.saleId]);
+  }, [isOpen, details.sale, details.saleId, user?.fullName]);
 
   if (!isOpen) return null;
 
@@ -124,23 +132,31 @@ export function PaymentSuccessDialog({ isOpen, onClose, details }: PaymentSucces
       await updateSalePickupNumber(details.saleId, pickup);
       const saleToPrint: Sale = { ...details.sale, pickupNumber: pickup };
       const printerSettings = await getStorePrinterSettings(details.sale.storeId);
+      const useSession = btSession?.storeId === details.sale.storeId;
+      const kitchenOpts = { cashierName: user?.fullName ?? null };
       try {
-        await printKitchenCopy(saleToPrint, printerSettings);
+        if (useSession) await btSession.printKitchen(saleToPrint, printerSettings, kitchenOpts);
+        else await printKitchenCopy(saleToPrint, printerSettings, kitchenOpts);
       } catch (e) {
-        toast({
-          variant: "destructive",
-          title: "Kitchen print failed",
-          description: e instanceof Error ? e.message : "Check printer settings.",
-        });
+        if (!isBluetoothPrintFailure(e)) {
+          toast({
+            variant: "destructive",
+            title: "Kitchen print failed",
+            description: e instanceof Error ? e.message : "Check printer settings.",
+          });
+        }
       }
       try {
-        await printCashierReceipt(saleToPrint, printerSettings);
+        if (useSession) await btSession.printReceipt(saleToPrint, printerSettings);
+        else await printCashierReceipt(saleToPrint, printerSettings);
       } catch (e) {
-        toast({
-          variant: "destructive",
-          title: "Receipt print failed",
-          description: e instanceof Error ? e.message : "Check printer settings.",
-        });
+        if (!isBluetoothPrintFailure(e)) {
+          toast({
+            variant: "destructive",
+            title: "Receipt print failed",
+            description: e instanceof Error ? e.message : "Check printer settings.",
+          });
+        }
       }
       onClose();
     } catch (e) {

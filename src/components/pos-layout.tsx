@@ -67,6 +67,7 @@ import {
   UtensilsCrossed,
   ShoppingBag,
   Printer,
+  ListChecks,
 } from "lucide-react"
 import { useEffect, useState, type ReactNode } from 'react';
 import { getLogoUrl } from '@/services/logo-service';
@@ -94,6 +95,7 @@ function hasTopLevelMenuPermission(
   user: NonNullable<ReturnType<typeof useAuth>["user"]>,
   item: PosMenuItem
 ): boolean {
+  if (item.permission === "__always__") return true;
   switch (item.permission) {
     case "pos":
       return canAccessPosRoute(user.permissions, "register");
@@ -270,6 +272,7 @@ export function PosLayout({ children }: { children: React.ReactNode }) {
     { href: "/pos", icon: <Landmark />, text: "Point of Sale", permission: 'pos' },
     { href: "/pos/tables", icon: <UtensilsCrossed />, text: "Tables", permission: 'tables', hidden: true },
     { href: "/pos/orders", icon: <ShoppingBag />, text: "Orders", permission: 'orders' },
+    { href: "/pos/queue", icon: <ListChecks />, text: "Order Queue", permission: "__always__" },
     {
       href: "/inventory",
       icon: <Package />,
@@ -399,8 +402,8 @@ export function PosLayout({ children }: { children: React.ReactNode }) {
           <main
             className={
               isPosRegister
-                ? "flex min-h-0 flex-1 flex-col overflow-y-auto bg-background pb-[calc(4rem+env(safe-area-inset-bottom))] md:overflow-hidden lg:pb-0"
-                : "min-h-0 flex-1 overflow-y-auto bg-background pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0"
+                ? "flex min-h-0 flex-1 flex-col overflow-y-auto bg-background pb-[calc(4rem+env(safe-area-inset-bottom))] md:overflow-hidden min-[1400px]:pb-0"
+                : "min-h-0 flex-1 overflow-y-auto bg-background pb-[calc(4rem+env(safe-area-inset-bottom))] min-[1400px]:pb-0"
             }
           >
             {children}

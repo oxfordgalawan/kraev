@@ -22,6 +22,10 @@ export function floorPlanTableSize(t: Pick<FloorPlanTable, "widthPct" | "heightP
 
 export type PrinterConnectionType = "usb" | "bluetooth" | "ip";
 
+export type PrinterPaperWidthMm = 60 | 90;
+
+export const DEFAULT_PRINTER_PAPER_WIDTH_MM: PrinterPaperWidthMm = 60;
+
 export type PrinterDeviceConfig = {
   enabled: boolean;
   connection: PrinterConnectionType;
@@ -37,6 +41,9 @@ export type PrinterDeviceConfig = {
 
 export type StorePrinterSettings = {
   kioskPrinting?: boolean;
+  paperWidthMm?: PrinterPaperWidthMm;
+  /** Pulse the cash drawer on the cashier printer after a receipt prints. */
+  kickDrawerAfterCashierPrint?: boolean;
   cashier: PrinterDeviceConfig;
   kitchen: PrinterDeviceConfig;
 };
@@ -49,9 +56,15 @@ export const DEFAULT_PRINTER_DEVICE: PrinterDeviceConfig = {
 
 export const DEFAULT_STORE_PRINTER_SETTINGS: StorePrinterSettings = {
   kioskPrinting: false,
+  paperWidthMm: DEFAULT_PRINTER_PAPER_WIDTH_MM,
   cashier: { ...DEFAULT_PRINTER_DEVICE },
   kitchen: { ...DEFAULT_PRINTER_DEVICE },
 };
+
+export function resolvePaperWidthMm(settings?: StorePrinterSettings): PrinterPaperWidthMm {
+  const w = settings?.paperWidthMm;
+  return w === 90 ? 90 : DEFAULT_PRINTER_PAPER_WIDTH_MM;
+}
 
 export type Store = {
   id: string;
@@ -183,6 +196,32 @@ export type SeniorDiscountDetails = {
     totalDiscount: number;
 }
 
+export type KitchenQueueItemLine = {
+  lineId: string;
+  name: string;
+  quantity: number;
+  configuration?: SelectedConfigurationItem[] | null;
+  prepared: boolean;
+};
+
+export type KitchenQueueStatus = 'pending' | 'ready';
+
+export type KitchenQueueEntry = {
+  id: string;
+  storeId: string;
+  openOrderId?: string | null;
+  saleId?: string | null;
+  orderNumber?: number | null;
+  pickupNumber?: number | null;
+  serviceType?: 'dine-in' | 'takeout' | null;
+  cashierName?: string | null;
+  items: KitchenQueueItemLine[];
+  note?: string | null;
+  status: KitchenQueueStatus;
+  queuedAt: Date;
+  readyAt?: Date | null;
+};
+
 /** Unpaid order held for later payment (not customer credit). */
 export type OpenOrder = {
   id: string;
@@ -248,6 +287,8 @@ export type Sale = {
     status: 'COMPLETED' | 'VOIDED';
     voidedAt?: Date | null;
     voidedBy?: string | null; // User ID
+    servedAt?: Date | null;
+    servedBy?: string | null; // User ID
     tableId?: string | null;
     tableLabel?: string | null;
     serviceType?: 'dine-in' | 'takeout' | null;

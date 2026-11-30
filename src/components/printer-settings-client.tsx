@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/context/auth-context";
 import {
   DEFAULT_STORE_PRINTER_SETTINGS,
   type PrinterConnectionType,
   type PrinterDeviceConfig,
+  type PrinterPaperWidthMm,
   type StorePrinterSettings,
 } from "@/lib/types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,23 +26,37 @@ import {
   getStorePrinterSettings,
   saveStorePrinterSettings,
 } from "@/services/printer-settings-service";
-import { printTestPage } from "@/lib/printers/print-sale";
-import { pairBluetoothPrinter } from "@/lib/printers/drivers/bluetooth";
+import { getStore } from "@/services/store-service";
+import { printTestPage, isBluetoothPrintFailure } from "@/lib/printers/print-sale";
+import {
+  pairBluetoothPrinter,
+  isBluetoothSupported,
+  isUserCancelledPairError,
+} from "@/lib/printers/drivers/bluetooth";
+import {
+  startAutoReconnect,
+  printerTargetFromConfig,
+  warmupBluetoothConnection,
+} from "@/lib/printers/bluetooth-escpos";
+import { BluetoothSettingsSlot } from "@/components/bluetooth-settings-slot";
 import { CakeLoader } from "@/components/cake-loader";
 import { UsbPrinterSelect } from "@/components/usb-printer-select";
+import { ChromeBluetoothFlagLink } from "@/components/chrome-bluetooth-flag-link";
 
 function PrinterSlotForm({
   title,
   config,
   onChange,
   onTest,
-  onPairBluetooth,
+  onChooseDevice,
+  choosingDevice,
 }: {
   title: string;
   config: PrinterDeviceConfig;
   onChange: (next: PrinterDeviceConfig) => void;
   onTest: () => void;
-  onPairBluetooth: () => void;
+  onChooseDevice: () => void;
+  choosingDevice?: boolean;
 }) {
   return (
     <Card>
@@ -81,16 +96,11 @@ function PrinterSlotForm({
         ) : null}
 
         {config.connection === "bluetooth" ? (
-          <div className="space-y-2 rounded-md border p-3 text-sm">
-            <p className="text-muted-foreground">
-              {config.bluetoothDeviceName
-                ? `Paired: ${config.bluetoothDeviceName}`
-                : "No Bluetooth printer paired."}
-            </p>
-            <Button type="button" variant="outline" size="sm" onClick={onPairBluetooth}>
-              Pair Bluetooth printer
-            </Button>
-          </div>
+          <BluetoothSettingsSlot
+            config={config}
+            pairing={choosingDevice}
+            onChooseDevice={onChooseDevice}
+          />
         ) : null}
 
         {config.connection === "ip" ? (
@@ -126,37 +136,156 @@ function PrinterSlotForm({
 }
 
 export function PrinterSettingsClient() {
-  const { currentStore } = useAuth();
+  const { currentStore, setCurrentStore } = useAuth();
   const { toast } = useToast();
   const [settings, setSettings] = useState<StorePrinterSettings>({
     ...DEFAULT_STORE_PRINTER_SETTINGS,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [choosingSlot, setChoosingSlot] = useState<"cashier" | "kitchen" | null>(null);
+  const settingsDirtyRef = useRef(false);
 
   useEffect(() => {
     if (!currentStore?.id) return;
+    let cancelled = false;
+    settingsDirtyRef.current = false;
     setLoading(true);
     void getStorePrinterSettings(currentStore.id)
-      .then(setSettings)
-      .finally(() => setLoading(false));
+      .then((loaded) => {
+        if (cancelled || settingsDirtyRef.current) return;
+        setSettings(loaded);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [currentStore?.id]);
 
-  const save = async () => {
-    if (!currentStore) return;
-    setSaving(true);
-    try {
-      await saveStorePrinterSettings(currentStore.id, settings);
-      toast({ title: "Printer settings saved" });
-    } catch (e) {
-      toast({
-        variant: "destructive",
-        title: "Could not save",
-        description: e instanceof Error ? e.message : "Try again.",
-      });
-    } finally {
-      setSaving(false);
+  const markDirty = useCallback(() => {
+    settingsDirtyRef.current = true;
+  }, []);
+
+  const persistSettings = useCallback(
+    async (next: StorePrinterSettings, message = "Printer settings saved") => {
+      if (!currentStore) return;
+      setSaving(true);
+      try {
+        await saveStorePrinterSettings(currentStore.id, next);
+        setSettings(next);
+        settingsDirtyRef.current = true;
+        const updated = await getStore(currentStore.id);
+        if (updated) setCurrentStore(updated);
+        toast({ title: message });
+      } catch (e) {
+        toast({
+          variant: "destructive",
+          title: "Could not save",
+          description: e instanceof Error ? e.message : "Try again.",
+        });
+        throw e;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [currentStore, setCurrentStore, toast],
+  );
+
+  const applySlotPair = useCallback(
+    async (slot: "cashier" | "kitchen", p: { deviceId: string; deviceName: string }) => {
+      markDirty();
+      const next: StorePrinterSettings = {
+        ...settings,
+        [slot]: {
+          ...settings[slot],
+          enabled: true,
+          connection: "bluetooth",
+          bluetoothDeviceId: p.deviceId,
+          bluetoothDeviceName: p.deviceName,
+        },
+      };
+      setSettings(next);
+      await persistSettings(next, "Bluetooth printer saved");
+      const warmup = await warmupBluetoothConnection(printerTargetFromConfig(next[slot]));
+      if (warmup.ok) {
+        toast({ title: "Printer ready", description: "Bluetooth connection established." });
+      } else {
+        toast({
+          variant: "destructive",
+          title: "Saved but not connected yet",
+          description: warmup.error,
+        });
+      }
+    },
+    [markDirty, persistSettings, settings, toast],
+  );
+
+  const chooseDeviceForSlot = useCallback(
+    (slot: "cashier" | "kitchen") => {
+      const hadSaved = !!(
+        settings[slot].bluetoothDeviceId || settings[slot].bluetoothDeviceName
+      );
+      setChoosingSlot(slot);
+      void pairBluetoothPrinter()
+        .then((p) => applySlotPair(slot, p))
+        .catch((e) => {
+          if (hadSaved && isUserCancelledPairError(e)) {
+            toast({
+              title: "Selection cancelled",
+              description: "Use Reconnect if the printer is already saved.",
+            });
+            return;
+          }
+          toast({
+            variant: "destructive",
+            title: "Bluetooth setup failed",
+            description: e instanceof Error ? e.message : "Try again.",
+          });
+        })
+        .finally(() => setChoosingSlot(null));
+    },
+    [applySlotPair, settings, toast],
+  );
+
+  useEffect(() => {
+    if (!isBluetoothSupported()) return;
+    const cleanups: (() => void)[] = [];
+    for (const slot of [settings.cashier, settings.kitchen] as const) {
+      if (slot.connection !== "bluetooth" || !slot.enabled) continue;
+      if (!slot.bluetoothDeviceId && !slot.bluetoothDeviceName) continue;
+      cleanups.push(startAutoReconnect(printerTargetFromConfig(slot)));
     }
+    return () => cleanups.forEach((c) => c());
+  }, [
+    settings.cashier.connection,
+    settings.cashier.enabled,
+    settings.cashier.bluetoothDeviceId,
+    settings.cashier.bluetoothDeviceName,
+    settings.kitchen.connection,
+    settings.kitchen.enabled,
+    settings.kitchen.bluetoothDeviceId,
+    settings.kitchen.bluetoothDeviceName,
+  ]);
+
+  const save = async () => {
+    markDirty();
+    await persistSettings(settings);
+  };
+
+  const runTest = (slot: "cashier" | "kitchen") => {
+    void printTestPage(slot, settings).catch((e) => {
+      if (isBluetoothPrintFailure(e)) {
+        toast({
+          variant: "destructive",
+          title: "Test print failed",
+          description: e.message,
+        });
+        return;
+      }
+      toast({ variant: "destructive", title: "Test failed", description: e instanceof Error ? e.message : "Try again." });
+    });
   };
 
   if (!currentStore) {
@@ -171,90 +300,100 @@ export function PrinterSettingsClient() {
     );
   }
 
+  const paperWidth = settings.paperWidthMm ?? 60;
+
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Printers</h1>
         <p className="text-sm text-muted-foreground">
-          Configure cashier and kitchen printers. When disabled, checkout falls back to browser
-          print. For silent kiosk printing, enable Kiosk mode and launch Chrome with{" "}
-          <code className="text-xs">--kiosk-printing</code>.
+          Save the Bluetooth device once per slot, then use <strong className="font-medium text-foreground">Reconnect</strong> or the status pill until it shows{" "}
+          <strong className="font-medium text-foreground">Printer ready</strong>.
         </p>
+        <ChromeBluetoothFlagLink className="mt-3" />
       </div>
 
       <Card>
-        <CardContent className="flex items-center justify-between gap-4 pt-6">
-          <div>
-            <p className="font-medium">Kiosk printing</p>
+        <CardContent className="space-y-4 pt-6">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-medium">Kiosk printing</p>
+              <p className="text-xs text-muted-foreground">
+                Browser print dialog when a slot is disabled or not using Bluetooth/USB/IP.
+              </p>
+            </div>
+            <Switch
+              checked={!!settings.kioskPrinting}
+              onCheckedChange={(kioskPrinting) => {
+                markDirty();
+                setSettings((s) => ({ ...s, kioskPrinting }));
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-medium">Kick cash drawer</p>
+              <p className="text-xs text-muted-foreground">
+                Open the drawer on the cashier printer after each receipt (Bluetooth, USB, or IP).
+              </p>
+            </div>
+            <Switch
+              checked={!!settings.kickDrawerAfterCashierPrint}
+              onCheckedChange={(kickDrawerAfterCashierPrint) => {
+                markDirty();
+                setSettings((s) => ({ ...s, kickDrawerAfterCashierPrint }));
+              }}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label>Paper width</Label>
+            <Select
+              value={String(paperWidth)}
+              onValueChange={(v) => {
+                markDirty();
+                setSettings((s) => ({
+                  ...s,
+                  paperWidthMm: Number(v) as PrinterPaperWidthMm,
+                }));
+              }}
+            >
+              <SelectTrigger className="max-w-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="60">60 mm</SelectItem>
+                <SelectItem value="90">90 mm</SelectItem>
+              </SelectContent>
+            </Select>
             <p className="text-xs text-muted-foreground">
-              Use silent print when the browser supports it.
+              Applies to Bluetooth, USB, IP, and kiosk layout for this store.
             </p>
           </div>
-          <Switch
-            checked={!!settings.kioskPrinting}
-            onCheckedChange={(kioskPrinting) => setSettings((s) => ({ ...s, kioskPrinting }))}
-          />
         </CardContent>
       </Card>
 
       <PrinterSlotForm
         title="Cashier printer"
         config={settings.cashier}
-        onChange={(cashier) => setSettings((s) => ({ ...s, cashier }))}
-        onTest={() => void printTestPage("cashier", settings).catch((e) =>
-          toast({ variant: "destructive", title: "Test failed", description: e.message }),
-        )}
-        onPairBluetooth={() =>
-          void pairBluetoothPrinter()
-            .then((p) =>
-              setSettings((s) => ({
-                ...s,
-                cashier: {
-                  ...s.cashier,
-                  connection: "bluetooth",
-                  bluetoothDeviceId: p.deviceId,
-                  bluetoothDeviceName: p.deviceName,
-                },
-              })),
-            )
-            .catch((e) =>
-              toast({
-                variant: "destructive",
-                title: "Bluetooth pair failed",
-                description: e.message,
-              }),
-            )
-        }
+        choosingDevice={choosingSlot === "cashier"}
+        onChange={(cashier) => {
+          markDirty();
+          setSettings((s) => ({ ...s, cashier }));
+        }}
+        onTest={() => runTest("cashier")}
+        onChooseDevice={() => chooseDeviceForSlot("cashier")}
       />
 
       <PrinterSlotForm
         title="Kitchen printer"
         config={settings.kitchen}
-        onChange={(kitchen) => setSettings((s) => ({ ...s, kitchen }))}
-        onTest={() => void printTestPage("kitchen", settings).catch((e) =>
-          toast({ variant: "destructive", title: "Test failed", description: e.message }),
-        )}
-        onPairBluetooth={() =>
-          void pairBluetoothPrinter()
-            .then((p) =>
-              setSettings((s) => ({
-                ...s,
-                kitchen: {
-                  ...s.kitchen,
-                  connection: "bluetooth",
-                  bluetoothDeviceId: p.deviceId,
-                  bluetoothDeviceName: p.deviceName,
-                },
-              })),
-            )
-            .catch((e) =>
-              toast({
-                variant: "destructive",
-                title: "Bluetooth pair failed",
-                description: e.message,
-              }),
-            )
-        }
+        choosingDevice={choosingSlot === "kitchen"}
+        onChange={(kitchen) => {
+          markDirty();
+          setSettings((s) => ({ ...s, kitchen }));
+        }}
+        onTest={() => runTest("kitchen")}
+        onChooseDevice={() => chooseDeviceForSlot("kitchen")}
       />
 
       <Button type="button" onClick={() => void save()} disabled={saving}>

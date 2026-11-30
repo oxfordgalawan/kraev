@@ -82,7 +82,7 @@ export function StoreManagementClient({ initialStores }: { initialStores: Store[
   };
 
   const openEditDialog = (store: Store) => {
-    form.reset({ name: store.name, location: store.location });
+    form.reset({ name: store.name, location: store.location ?? "" });
     setAddEditDialog({ open: true, data: store });
   };
   
@@ -129,7 +129,14 @@ export function StoreManagementClient({ initialStores }: { initialStores: Store[
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Location (Optional)</FormLabel>
-                    <FormControl><Input placeholder="e.g., Cebu City" {...field} autoComplete="off" /></FormControl>
+                    <FormControl>
+                      <Input
+                        placeholder="e.g., Cebu City"
+                        {...field}
+                        value={field.value ?? ""}
+                        autoComplete="off"
+                      />
+                    </FormControl>
                     <FormMessage />
                   </FormItem>
                 )}

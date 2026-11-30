@@ -5,7 +5,11 @@ import {
   deleteOpenOrder,
   updateOpenOrderAssignment,
 } from "@/services/open-order-service";
-import type { FloorPlanTable, OpenOrder } from "@/lib/types";
+import { deleteKitchenQueueByOpenOrderId } from "@/services/kitchen-queue-service";
+import type { OpenOrder } from "@/lib/types";
+import { printKitchenForOpenOrder } from "@/lib/open-order-print";
+import { isBluetoothPrintFailure } from "@/lib/printers/print-sale";
+import { POS_FEATURE_TABLES } from "@/lib/pos-features";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,22 +40,44 @@ import {
 import { useResumeOpenOrder } from "@/context/resume-open-order-context";
 
 export function PosOpenOrdersPanel({
-  storeId,
   openOrders,
+  showStoreNames = false,
+  storeNameById,
 }: {
-  storeId: string;
   openOrders: OpenOrder[];
+  showStoreNames?: boolean;
+  storeNameById?: Map<string, string>;
 }) {
   const [cancelTarget, setCancelTarget] = useState<OpenOrder | null>(null);
   const [assignTarget, setAssignTarget] = useState<OpenOrder | null>(null);
   const [detailOrder, setDetailOrder] = useState<OpenOrder | null>(null);
   const { requestResume } = useResumeOpenOrder();
   const { toast } = useToast();
+  const [printingOrderId, setPrintingOrderId] = useState<string | null>(null);
+
+  const handleKitchenPrint = async (o: OpenOrder) => {
+    setPrintingOrderId(o.id);
+    try {
+      await printKitchenForOpenOrder(o);
+      toast({ title: "Kitchen ticket sent", description: "Sent to the kitchen printer." });
+    } catch (e) {
+      if (!isBluetoothPrintFailure(e)) {
+        toast({
+          variant: "destructive",
+          title: "Kitchen print failed",
+          description: e instanceof Error ? e.message : "Check printer settings.",
+        });
+      }
+    } finally {
+      setPrintingOrderId(null);
+    }
+  };
 
   const handleCancelHeld = async () => {
     if (!cancelTarget) return;
     try {
       await deleteOpenOrder(cancelTarget.id);
+      await deleteKitchenQueueByOpenOrderId(cancelTarget.id);
       toast({ title: "Order removed" });
     } catch (e) {
       toast({
@@ -121,6 +147,11 @@ export function PosOpenOrdersPanel({
                               {tableChipDisplayText(o.tableLabel)}
                             </span>
                           ) : null}
+                          {showStoreNames && storeNameById?.get(o.storeId) ? (
+                            <span className="mt-0.5 block text-xs font-medium text-muted-foreground">
+                              {storeNameById.get(o.storeId)}
+                            </span>
+                          ) : null}
                         </div>
                       </TableCell>
                       <TableCell className="align-top">
@@ -128,17 +159,18 @@ export function PosOpenOrdersPanel({
                       </TableCell>
                       <TableCell className="align-top">
                         <div className="flex flex-wrap justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-                          <Button type="button" size="sm" variant="outline" onClick={() => setAssignTarget(o)}>
-                            Table
-                          </Button>
+                          {POS_FEATURE_TABLES ? (
+                            <Button type="button" size="sm" variant="outline" onClick={() => setAssignTarget(o)}>
+                              Table
+                            </Button>
+                          ) : null}
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             className="gap-1"
-                            onClick={() =>
-                              toast({ title: "Kitchen print", description: "Not connected yet." })
-                            }
+                            disabled={printingOrderId === o.id}
+                            onClick={() => void handleKitchenPrint(o)}
                           >
                             <Printer className="h-3.5 w-3.5" />
                             Print
@@ -170,7 +202,7 @@ export function PosOpenOrdersPanel({
       <AssignTableDialog
         open={!!assignTarget}
         onOpenChange={(open) => !open && setAssignTarget(null)}
-        storeId={storeId}
+        storeId={assignTarget?.storeId ?? ""}
         onAssigned={async (choice) => {
           if (!assignTarget) return;
           try {

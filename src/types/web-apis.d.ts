@@ -1,3 +1,5 @@
+type BluetoothServiceUUID = number | string;
+
 interface Navigator {
   usb?: USB;
   bluetooth?: Bluetooth;
@@ -53,30 +55,38 @@ interface USBOutTransferResult {
 
 interface Bluetooth {
   requestDevice(options: RequestDeviceOptions): Promise<BluetoothDevice>;
+  getDevices?: () => Promise<BluetoothDevice[]>;
 }
 
 interface RequestDeviceOptions {
   acceptAllDevices?: boolean;
-  optionalServices?: string[];
+  optionalServices?: BluetoothServiceUUID[];
 }
 
 interface BluetoothDevice {
   id: string;
   name?: string;
   gatt?: BluetoothRemoteGATTServer;
+  addEventListener(type: string, listener: EventListener): void;
+  removeEventListener(type: string, listener: EventListener): void;
 }
 
 interface BluetoothRemoteGATTServer {
+  readonly connected: boolean;
   connect(): Promise<BluetoothRemoteGATTServer>;
   disconnect(): void;
-  getPrimaryService(service: string): Promise<BluetoothRemoteGATTService>;
+  getPrimaryService(service: BluetoothServiceUUID): Promise<BluetoothRemoteGATTService>;
+  getPrimaryServices(): Promise<BluetoothRemoteGATTService[]>;
 }
 
 interface BluetoothRemoteGATTService {
+  device: BluetoothDevice;
   getCharacteristics(): Promise<BluetoothRemoteGATTCharacteristic[]>;
 }
 
 interface BluetoothRemoteGATTCharacteristic {
   properties: { write?: boolean; writeWithoutResponse?: boolean };
+  service: BluetoothRemoteGATTService;
   writeValue(value: BufferSource): Promise<void>;
+  writeValueWithoutResponse(value: BufferSource): Promise<void>;
 }

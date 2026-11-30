@@ -18,10 +18,16 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Separator } from './ui/separator';
-import { Wallet, Banknote, Calendar as CalendarIcon, Package, BookMarked, UserPlus, Search } from 'lucide-react';
+import { Wallet, Banknote, Calendar as CalendarIcon, UserPlus, Search } from 'lucide-react';
 import { recordSale } from '@/services/sales-service';
+import { createOpenOrder, OPEN_ORDERS_REFRESH_EVENT } from '@/services/open-order-service';
 import { useCart } from '@/context/cart-context';
 import { useAuth } from '@/context/auth-context';
+import { usePosSession } from '@/context/pos-session-context';
+import { displayOrderNumber } from '@/lib/order-number';
+import { printKitchenForOpenOrder } from '@/lib/open-order-print';
+import { upsertKitchenQueueFromSale } from '@/services/kitchen-queue-service';
+import type { OpenOrder } from '@/lib/types';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Calendar } from './ui/calendar';
 import { format, startOfDay } from 'date-fns';
@@ -56,17 +62,22 @@ interface CheckoutDialogProps {
   subtotal: number;
   onCharge: () => Promise<void>;
   onTransactionComplete: (details: TransactionDetails) => void;
+  onHeldOrderCreated: () => void;
   isCharging: boolean;
   /** Set when opening Pay after cashier chose dine-in or takeout on the POS. */
   serviceType: 'dine-in' | 'takeout';
 }
 
+const checkoutPaymentMethods = (showOnCredit: boolean) =>
+  showOnCredit
+    ? (['Cash', 'GCash', 'On Credit'] as const)
+    : (['Cash', 'GCash'] as const);
+
 const createCheckoutSchema = (total: number, showOnCredit: boolean) =>
   z.object({
-  paymentMethod: z.enum(
-    showOnCredit ? (['Cash', 'GCash', 'On Credit'] as const) : (['Cash', 'GCash'] as const),
-    { required_error: 'Please select a payment method.' },
-  ),
+  paymentMethod: z.enum(checkoutPaymentMethods(showOnCredit), {
+    required_error: 'Please select a payment method.',
+  }),
   amountPaid: z.coerce.number().default(0),
   referenceNumber: z.string().optional(),
   customerName: z.string().optional(),
@@ -127,6 +138,7 @@ export function CheckoutDialog({
   subtotal,
   onCharge,
   onTransactionComplete,
+  onHeldOrderCreated,
   isCharging,
   serviceType,
 }: CheckoutDialogProps) {
@@ -136,8 +148,10 @@ export function CheckoutDialog({
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<RegularCustomer | null>(null);
-  const { cartItems, discount, seniorDiscountDetails } = useCart();
-  const { currentStore } = useAuth();
+  const [holdInProgress, setHoldInProgress] = useState(false);
+  const { cartItems, discount, manualDiscount, seniorDiscountDetails } = useCart();
+  const { currentStore, user } = useAuth();
+  const { selectedTable } = usePosSession();
   const { toast } = useToast();
   
   const form = useForm<CheckoutFormValues>({
@@ -202,19 +216,85 @@ export function CheckoutDialog({
     form.resolver = zodResolver(createCheckoutSchema(total, CHECKOUT_SHOW_ON_CREDIT));
   }, [total, form]);
 
+  const busy = holdInProgress || isCharging || form.formState.isSubmitting;
+
+  const handlePayLater = async () => {
+    if (!currentStore || holdInProgress) return;
+    const note = form.getValues('specialInstructions')?.trim() || null;
+    setHoldInProgress(true);
+    try {
+      const { id, orderNumber } = await createOpenOrder({
+        storeId: currentStore.id,
+        items: cartItems,
+        manualDiscount,
+        seniorDiscountDetails:
+          seniorDiscountDetails.totalDiscount > 0 ? seniorDiscountDetails : null,
+        subtotal,
+        discount,
+        total,
+        tableId: selectedTable?.id ?? null,
+        tableLabel: selectedTable?.label ?? null,
+        serviceType,
+        note,
+        createdByUserId: user?.id ?? null,
+        createdByName: user?.fullName ?? null,
+      });
+      const createdAt = new Date();
+      const held: OpenOrder = {
+        id,
+        storeId: currentStore.id,
+        items: cartItems,
+        manualDiscount,
+        seniorDiscountDetails:
+          seniorDiscountDetails.totalDiscount > 0 ? seniorDiscountDetails : null,
+        subtotal,
+        discount,
+        total,
+        tableId: selectedTable?.id ?? null,
+        tableLabel: selectedTable?.label ?? null,
+        serviceType,
+        note,
+        orderNumber,
+        createdAt,
+        createdByUserId: user?.id ?? null,
+        createdByName: user?.fullName ?? null,
+      };
+      void printKitchenForOpenOrder(held);
+      toast({
+        title: "Order held",
+        description: `Unpaid #${displayOrderNumber(orderNumber, id)} at ${currentStore.name} — open Unpaid to collect payment.`,
+      });
+      onOpenChange(false);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(OPEN_ORDERS_REFRESH_EVENT));
+      }
+      onHeldOrderCreated();
+    } catch (error) {
+      console.error("Pay later failed", error);
+      toast({
+        variant: "destructive",
+        title: "Could not hold order",
+        description: error instanceof Error ? error.message : "Try again.",
+      });
+    } finally {
+      setHoldInProgress(false);
+    }
+  };
+
   const handleSubmit: SubmitHandler<CheckoutFormValues> = async (data) => {
     if (!currentStore) return;
 
     try {
       await onCharge();
-      
+
+      const paidMethod = data.paymentMethod as 'Cash' | 'GCash' | 'On Credit';
       const result = await recordSale({
         storeId: currentStore.id,
         items: cartItems,
         subtotal,
         discount,
         total: total,
-        paymentMethod: data.paymentMethod,
+        paymentMethod: paidMethod,
         referenceNumber: data.referenceNumber || null,
         customerName: data.customerName || null,
         phoneNumber: data.phoneNumber || null,
@@ -223,10 +303,10 @@ export function CheckoutDialog({
         isPreOrder: data.isPreOrder,
         seniorDiscountDetails: seniorDiscountDetails.totalDiscount > 0 ? seniorDiscountDetails : null,
         amountPaid: data.amountPaid,
-        onCredit: data.paymentMethod === 'On Credit',
+        onCredit: paidMethod === 'On Credit',
         regularCustomerId: data.regularCustomerId,
-        tableId: null,
-        tableLabel: null,
+        tableId: selectedTable?.id ?? null,
+        tableLabel: selectedTable?.label ?? null,
         serviceType,
       });
 
@@ -246,7 +326,7 @@ export function CheckoutDialog({
         subtotal,
         discount,
         total,
-        paymentMethod: data.paymentMethod,
+        paymentMethod: paidMethod,
         referenceNumber: data.referenceNumber || null,
         customerName: data.customerName || null,
         specialInstructions: data.specialInstructions || null,
@@ -257,12 +337,12 @@ export function CheckoutDialog({
         phoneNumber: data.phoneNumber || null,
         pickupDate: data.pickupDate || null,
         amountPaid: data.amountPaid,
-        isPaidInFull: data.paymentMethod !== 'On Credit' && data.amountPaid >= total,
-        onCredit: data.paymentMethod === 'On Credit',
+        isPaidInFull: paidMethod !== 'On Credit' && data.amountPaid >= total,
+        onCredit: paidMethod === 'On Credit',
         regularCustomerId: data.regularCustomerId ?? null,
         status: 'COMPLETED',
-        tableId: null,
-        tableLabel: null,
+        tableId: selectedTable?.id ?? null,
+        tableLabel: selectedTable?.label ?? null,
         serviceType,
         orderNumber: result.orderNumber,
         pickupNumber: result.pickupNumber,
@@ -275,11 +355,15 @@ export function CheckoutDialog({
         });
       }
 
+      void upsertKitchenQueueFromSale(saleForPrint, user?.fullName ?? null).catch((e) =>
+        console.warn("Kitchen queue upsert failed:", e),
+      );
+
       onTransactionComplete({
         total: total,
         amountPaid: data.amountPaid,
         change: change,
-        paymentMethod: data.paymentMethod,
+        paymentMethod: paidMethod,
         pickupNumber: result.pickupNumber,
         orderNumber: result.orderNumber,
         saleId: result.saleId,
@@ -340,11 +424,11 @@ export function CheckoutDialog({
                   <FormControl>
                     <RadioGroup
                       onValueChange={field.onChange}
-                      defaultValue={field.value}
                       className={cn(
                         'grid gap-2',
                         CHECKOUT_SHOW_ON_CREDIT ? 'grid-cols-3' : 'grid-cols-2',
                       )}
+                      value={field.value}
                     >
                       <FormItem className="flex items-center space-x-2 space-y-0 rounded-md border p-3 has-[:checked]:border-primary">
                         <FormControl><RadioGroupItem value="Cash" /></FormControl>
@@ -581,9 +665,19 @@ export function CheckoutDialog({
               )}
             />
             
-            <DialogFooter className="grid grid-cols-2 gap-2 pt-4">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" disabled={isCharging || form.formState.isSubmitting}>
+            <DialogFooter className="grid grid-cols-3 gap-2 pt-4">
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handlePayLater()}
+              >
+                {holdInProgress ? 'Holding…' : 'Pay later'}
+              </Button>
+              <Button type="submit" disabled={busy}>
                 {isCharging || form.formState.isSubmitting ? 'Processing…' : 'Pay'}
               </Button>
             </DialogFooter>

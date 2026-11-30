@@ -1,51 +1,44 @@
 import type { PrinterDeviceConfig } from "@/lib/types";
+import {
+  isBluetoothSupported,
+  pairPrinter,
+  printEscPos,
+  printerTargetFromConfig,
+} from "@/lib/printers/bluetooth-escpos";
 
-const SPP_SERVICE = "00001101-0000-1000-8000-00805f9b34fb";
-
-export function isWebBluetoothSupported(): boolean {
-  return typeof navigator !== "undefined" && "bluetooth" in navigator;
-}
+export { isBluetoothSupported };
 
 export async function pairBluetoothPrinter(): Promise<{
   deviceId: string;
   deviceName: string;
 }> {
-  if (!isWebBluetoothSupported()) {
-    throw new Error("Web Bluetooth is not supported in this browser.");
-  }
-  const bt = navigator.bluetooth;
-  if (!bt) throw new Error("Web Bluetooth is not supported in this browser.");
-  const device = await bt.requestDevice({
-    acceptAllDevices: true,
-    optionalServices: [SPP_SERVICE],
-  });
-  const name = device.name ?? "Bluetooth printer";
-  return { deviceId: device.id, deviceName: name };
+  const paired = await pairPrinter();
+  return { deviceId: paired.id, deviceName: paired.name };
 }
 
+export function isUserCancelledPairError(e: unknown): boolean {
+  const msg = (e instanceof Error ? e.message : String(e)).toLowerCase();
+  return (
+    msg.includes("user cancelled") ||
+    msg.includes("user canceled") ||
+    msg.includes("notfounderror") ||
+    (msg.includes("cancel") && msg.includes("chooser"))
+  );
+}
+
+/** Legacy plain-text ESC/POS over Bluetooth — prefer printEscPos + escpos-sale builders. */
 export async function printBluetooth(
   config: PrinterDeviceConfig,
   plainText: string,
 ): Promise<void> {
-  if (!isWebBluetoothSupported()) {
-    throw new Error("Web Bluetooth is not supported in this browser.");
-  }
-  if (!config.bluetoothDeviceId) {
-    throw new Error("Bluetooth printer not paired. Open Settings → Printers.");
-  }
-  const bt = navigator.bluetooth;
-  if (!bt) throw new Error("Web Bluetooth is not supported in this browser.");
-  const device = await bt.requestDevice({
-    acceptAllDevices: true,
-    optionalServices: [SPP_SERVICE],
-  });
-  const server = await device.gatt?.connect();
-  if (!server) throw new Error("Could not connect to Bluetooth printer.");
-  const service = await server.getPrimaryService(SPP_SERVICE);
-  const characteristics = await service.getCharacteristics();
-  const writable = characteristics.find((c) => c.properties.write || c.properties.writeWithoutResponse);
-  if (!writable) throw new Error("No writable Bluetooth characteristic.");
-  const payload = new TextEncoder().encode("\x1b\x40" + plainText + "\n\n");
-  await writable.writeValue(payload);
-  server.disconnect();
+  const init = new Uint8Array([0x1b, 0x40]);
+  const body = new TextEncoder().encode(plainText + "\n\n");
+  const cut = new Uint8Array([0x1d, 0x56, 0x42, 0x00]);
+  const bytes = new Uint8Array(init.length + body.length + cut.length);
+  bytes.set(init, 0);
+  bytes.set(body, init.length);
+  bytes.set(cut, init.length + body.length);
+
+  const result = await printEscPos(printerTargetFromConfig(config), bytes);
+  if (!result.ok) throw new Error(result.error);
 }
